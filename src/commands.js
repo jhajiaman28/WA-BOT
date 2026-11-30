@@ -341,11 +341,7 @@ async function processIncomingMessage({ sock, chatJid, senderJid, text, quotedId
     if (listener.remaining <= 0) await stopListener(chatJid, 'message count reached', sendControlMsg);
   }
 
-  if (!isCommand) {
-    const aiReply = await handleAIConversation({ chatJid, senderJid, text, sendControlMsg });
-    if (aiReply) await sendControlMsg(aiReply);
-    return;
-  }
+  if (!isCommand) return; // Disabled free-chat WhatsApp AI to save quota and prevent control-group noise
 
   const parts = text.trim().split(/\s+/);
   const cmd = parts[0].toLowerCase();
@@ -817,3 +813,4 @@ async function processIncomingMessage({ sock, chatJid, senderJid, text, quotedId
 }
 
 module.exports = { processIncomingMessage };
+

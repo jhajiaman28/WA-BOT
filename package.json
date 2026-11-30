@@ -1,18 +1,25 @@
 {
   "name": "wa-poll-automation",
-  "version": "1.0.0",
-  "description": "WhatsApp Poll & Google Sheets Automation",
+  "version": "2.0.0",
+  "description": "WhatsApp Poll, Attendance & Outreach Automation (v2 Core: Supabase Postgres + Telegram Control)",
   "main": "src/index.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "scripts": {
-    "start": "node src/index.js"
+    "start": "node src/index.js",
+    "check": "for f in src/*.js src/*/*.js; do node --check \"$f\" || exit 1; done && echo 'ALL SYNTAX CHECKS PASSED'"
   },
   "dependencies": {
     "@google/generative-ai": "^0.21.0",
-    "@whiskeysockets/baileys": "^6.7.9",
+    "@whiskeysockets/baileys": "^6.7.21",
     "express": "^4.21.1",
     "googleapis": "^144.0.0",
+    "node-cache": "^5.1.2",
     "node-cron": "^3.0.3",
+    "pg": "^8.13.1",
     "pino": "^9.5.0",
     "qrcode": "^1.5.4"
   }
 }
+

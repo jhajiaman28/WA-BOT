@@ -1,8 +1,10 @@
 const fs = require('fs');
 const crypto = require('crypto');
+const NodeCache = require('node-cache');
 const {
   default: makeWASocket,
   useMultiFileAuthState,
+  makeCacheableSignalKeyStore,
   DisconnectReason,
   getAggregateVotesInPollMessage,
   decryptPollVote,
@@ -12,21 +14,37 @@ const {
 const pino = require('pino');
 const QRCode = require('qrcode');
 const { AUTH_DIR, normalizePhone } = require('./config');
+const db = require('./db');
 const google = require('./google');
 const { state } = require('./state');
 const { processIncomingMessage } = require('./commands');
-const quiz = require('./quiz');
 const gita = require('./categories/gitaAttendance');
 const memberTracker = require('./memberTracker');
 const quiz = require('./quiz');
 const outreachMaster = require('./outreachMaster');
+const telegram = require('./telegram');
 
 let sock = null;
 let latestQRDataUrl = null;
 let isConnected = false;
-const messageStore = new Map();
+let hasSentBootNotice = false;
+let hasRestoredLegacyAuth = false;
+let reconnectTimer = null;
+
+const groupCache = new NodeCache({ stdTTL: 600, useClones: false });
+const msgRetryCounterCache = new NodeCache({ stdTTL: 600, useClones: false });
 const dispatchQueue = [];
 let dispatching = false;
+const logger = pino({ level: 'silent' });
+
+function trackSentMsgId(id) {
+  if (!id) return;
+  state.sentMsgIds.add(id);
+  if (state.sentMsgIds.size > 2000) {
+    const oldest = state.sentMsgIds.values().next().value;
+    if (oldest) state.sentMsgIds.delete(oldest);
+  }
+}
 
 function enqueuePoll(taskFn) {
   dispatchQueue.push(taskFn);
@@ -36,8 +54,17 @@ function enqueuePoll(taskFn) {
 async function runDispatchQueue() {
   dispatching = true;
   while (dispatchQueue.length) {
+    if (state.settings.EMERGENCY_STOP === 'TRUE') {
+      dispatchQueue.length = 0;
+      break;
+    }
     const fn = dispatchQueue.shift();
-    try { await fn(); } catch (e) { console.error('[Dispatch Queue]', e.message); }
+    try {
+      await fn();
+    } catch (e) {
+      console.error('[DISPATCH] Queue error:', e.message);
+      await telegram.sendAdminAlert(`<b>Dispatch Error:</b> <code>${e.message}</code>`).catch(() => {});
+    }
     if (dispatchQueue.length) {
       const delay = 3000 + Math.floor(Math.random() * 4000);
       await new Promise((r) => setTimeout(r, delay));
@@ -47,16 +74,22 @@ async function runDispatchQueue() {
 }
 
 async function sendGroupMentionText(groupJid, text, mentions = []) {
-  if (!sock || !groupJid) return null;
+  if (!sock || !groupJid || !isConnected) return null;
   const sent = await sock.sendMessage(groupJid, { text, mentions });
-  if (sent?.key?.id) state.sentMsgIds.add(sent.key.id);
+  if (sent?.key?.id) {
+    trackSentMsgId(sent.key.id);
+    await db.saveSentMessage(sent.key, sent.message);
+  }
   return sent;
 }
 
 async function sendGroupText(groupJid, text) {
-  if (!sock || !groupJid) return null;
+  if (!sock || !groupJid || !isConnected) return null;
   const sent = await sock.sendMessage(groupJid, { text });
-  if (sent?.key?.id) state.sentMsgIds.add(sent.key.id);
+  if (sent?.key?.id) {
+    trackSentMsgId(sent.key.id);
+    await db.saveSentMessage(sent.key, sent.message);
+  }
   return sent;
 }
 
@@ -86,7 +119,10 @@ async function sendDM(targetJid, text) {
   if (!sock || !targetJid || !isConnected) return false;
   try {
     const sent = await sock.sendMessage(targetJid, { text });
-    if (sent?.key?.id) state.sentMsgIds.add(sent.key.id);
+    if (sent?.key?.id) {
+      trackSentMsgId(sent.key.id);
+      await db.saveSentMessage(sent.key, sent.message);
+    }
     return Boolean(sent?.key?.id);
   } catch (err) {
     console.error('[sendDM]', err.message);
@@ -95,24 +131,32 @@ async function sendDM(targetJid, text) {
 }
 
 async function sendControlMsg(text) {
+  // Route operational notifications to Telegram first; fall back to WA Test Sandbox if Telegram isn't configured
+  if (telegram.isTelegramConfigured()) {
+    await telegram.sendAdminAlert(text);
+    return null;
+  }
   const jid = state.settings.CONTROL_GROUP_JID;
-  if (!sock || !jid) return null;
+  if (!sock || !jid || !isConnected) return null;
   const sent = await sock.sendMessage(jid, { text });
-  if (sent?.key?.id) state.sentMsgIds.add(sent.key.id);
+  if (sent?.key?.id) {
+    trackSentMsgId(sent.key.id);
+    await db.saveSentMessage(sent.key, sent.message);
+  }
   return sent;
 }
 
 async function sendPoll(groupJid, { question, options, selectableCount = 1 }) {
   if (!sock || !isConnected) {
-    console.error('[sendPoll] Aborted: WhatsApp socket not connected.');
+    console.error('[DISPATCH] sendPoll aborted: WhatsApp socket not connected.');
     return null;
   }
   const sent = await sock.sendMessage(groupJid, {
     poll: { name: question, values: options, selectableCount },
   });
   if (sent?.key?.id) {
-    state.sentMsgIds.add(sent.key.id);
-    messageStore.set(sent.key.id, sent);
+    trackSentMsgId(sent.key.id);
+    await db.saveSentMessage(sent.key, sent.message);
   }
   return sent;
 }
@@ -162,62 +206,152 @@ function tryDecryptVote(pu, msg, poll) {
   throw new Error('Could not decrypt vote with any JID combination');
 }
 
+function harvestLidFromMessage(msg) {
+  const key = msg?.key || {};
+  const chatJid = key.remoteJid || '';
+  const candidates = [
+    [key.participant, key.participantAlt || key.participantPn || key.senderPn],
+    [key.remoteJid, key.remoteJidAlt || key.senderPn],
+  ];
+  for (const [a, b] of candidates) {
+    if (a && b) {
+      if (String(a).includes('@lid') && String(b).includes('@s.whatsapp.net')) {
+        db.upsertLidMap(a, b, msg.pushName || '', chatJid).catch(() => {});
+      } else if (String(b).includes('@lid') && String(a).includes('@s.whatsapp.net')) {
+        db.upsertLidMap(b, a, msg.pushName || '', chatJid).catch(() => {});
+      }
+    } else if (a && String(a).includes('@lid') && msg.pushName) {
+      db.upsertLidMap(a, '', msg.pushName, chatJid).catch(() => {});
+    }
+  }
+}
+
+function cleanupSocket() {
+  if (sock) {
+    try { sock.ev.removeAllListeners(); } catch {}
+    try { sock.end(undefined); } catch {}
+    sock = null;
+  }
+}
+
 async function startWhatsApp() {
-  await google.restoreAuthFromDrive();
-  const { state: authState, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  cleanupSocket();
+
+  let authState;
+  let saveCreds;
+
+  if (db.isDbReady()) {
+    const pgAuth = await db.usePostgresAuthState('primary');
+    authState = {
+      creds: pgAuth.state.creds,
+      keys: makeCacheableSignalKeyStore(pgAuth.state.keys, logger),
+    };
+    saveCreds = pgAuth.saveCreds;
+  } else {
+    // Legacy fallback ONLY on cold boot (never overwrite live keys on 50-min reconnects)
+    if (!hasRestoredLegacyAuth) {
+      await google.restoreAuthFromDrive();
+      hasRestoredLegacyAuth = true;
+    }
+    const fileAuth = await useMultiFileAuthState(AUTH_DIR);
+    authState = {
+      creds: fileAuth.state.creds,
+      keys: makeCacheableSignalKeyStore(fileAuth.state.keys, logger),
+    };
+    saveCreds = async () => {
+      await fileAuth.saveCreds();
+      google.scheduleAuthSyncToDrive();
+    };
+  }
+
   const { version } = await fetchLatestBaileysVersion();
+  console.log(`[SOCKET] Connecting Baileys v${version.join('.')} (auth=${db.isDbReady() ? 'supabase-pg' : 'legacy-sheet'})...`);
 
   sock = makeWASocket({
     version,
     auth: authState,
-    logger: pino({ level: 'silent' }),
+    logger,
     markOnlineOnConnect: false,
     syncFullHistory: false,
-    getMessage: async (key) => messageStore.get(key.id)?.message,
+    msgRetryCounterCache,
+    cachedGroupMetadata: async (jid) => {
+      const cached = groupCache.get(jid);
+      if (cached) return cached;
+      try {
+        const meta = await sock.groupMetadata(jid);
+        if (meta) groupCache.set(jid, meta);
+        return meta;
+      } catch {
+        return undefined;
+      }
+    },
+    getMessage: async (key) => {
+      const saved = await db.getSentMessage(key);
+      if (saved) return saved;
+      const activePoll = state.activePolls.get(key.id);
+      if (activePoll) return buildFallbackPollMsg(activePoll);
+      return undefined;
+    },
   });
 
   sock.ev.on('creds.update', async () => {
     await saveCreds();
-    google.scheduleAuthSyncToDrive();
   });
 
   sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
-    if (qr) latestQRDataUrl = await QRCode.toDataURL(qr);
+    if (qr) {
+      latestQRDataUrl = await QRCode.toDataURL(qr);
+      console.log('[SOCKET] Fresh QR generated.');
+      await telegram.sendAdminAlert('WhatsApp requires QR login. Send /qr to get the link.').catch(() => {});
+    }
+
     if (connection === 'open') {
       isConnected = true;
       latestQRDataUrl = null;
-      console.log('[WhatsApp] Connected.');
-      setTimeout(async () => {
-        try {
-          if (sock?.user?.id && sock.assertSessions) {
-            await sock.assertSessions([jidNormalizedUser(sock.user.id)], false);
-          }
-        } catch {}
-        await sendControlMsg('🔄 Bot is online and monitoring.').catch(() => {});
-        const pollCtrl = quiz.getPollControlJid?.();
-        if (pollCtrl && pollCtrl !== 'SIM_POLL_CONTROL@g.us') await sendGroupText(pollCtrl, '🔄 Quiz Pipeline Bot is online and monitoring.').catch(() => {});
-      }, 3000);
-      setTimeout(() => memberTracker.syncOfflineChanges(sock).catch(console.error), 8000);
+      console.log('[SOCKET] WhatsApp Connected.');
+
+      // Cold-boot-only notice (no 50-minute WhatsApp spam!)
+      if (!hasSentBootNotice) {
+        hasSentBootNotice = true;
+        await telegram.sendAdminAlert(
+          `<b>WA-BOT v2 Online</b>\nAuth: <code>${db.isDbReady() ? 'Supabase PostgreSQL' : 'Legacy Sheet'}</code>\nLID Map: <b>${db.getLidCount()}</b> entries`
+        ).catch(() => {});
+      }
+
+      setTimeout(() => {
+        if (state.settings.EMERGENCY_STOP !== 'TRUE' && isConnected) {
+          memberTracker.syncOfflineChanges(sock).catch(console.error);
+        }
+      }, 8000);
     }
+
     if (connection === 'close') {
       isConnected = false;
       const code = lastDisconnect?.error?.output?.statusCode;
+      console.log(`[SOCKET] Disconnected (code=${code || 'unknown'}).`);
       if (code !== DisconnectReason.loggedOut) {
-        setTimeout(() => startWhatsApp().catch(console.error), 5000);
+        reconnectTimer = setTimeout(() => startWhatsApp().catch(console.error), 5000);
       } else {
-        console.error('[WhatsApp] Logged out. Clearing stale session & generating fresh QR...');
-        fs.rmSync(AUTH_DIR, { recursive: true, force: true });
-        await google.clearAuthInSheet();
-        setTimeout(() => startWhatsApp().catch(console.error), 3000);
+        console.error('[SOCKET] Logged out. Clearing stale auth & generating fresh QR...');
+        if (db.isDbReady()) {
+          await db.clearPostgresAuth('primary');
+        } else {
+          fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+          await google.clearAuthInSheet();
+        }
+        await telegram.sendAdminAlert('<b>WhatsApp Logged Out.</b> Cleared stale session — send /qr to re-link.').catch(() => {});
+        reconnectTimer = setTimeout(() => startWhatsApp().catch(console.error), 3000);
       }
     }
   });
 
-  sock.ev.on('messaging-history.set', async ({ messages }) => {
-    for (const msg of messages || []) {
-      if (msg.message?.pollUpdateMessage && state.activePolls.has(msg.message.pollUpdateMessage.pollCreationMessageKey?.id)) {
-        sock.ev.emit('messages.upsert', { messages: [msg], type: 'append' });
-      }
+  sock.ev.on('groups.update', (updates) => {
+    for (const u of updates || []) {
+      if (u.id) groupCache.del(u.id);
     }
   });
 
@@ -225,6 +359,32 @@ async function startWhatsApp() {
     for (const c of contacts || []) {
       const name = c.notify || c.name || c.verifiedName;
       if (c.id && name) state.contacts.set(jidNormalizedUser(c.id), name);
+      if (c.lid && c.id && String(c.id).includes('@s.whatsapp.net')) {
+        db.upsertLidMap(c.lid, c.id, name || '', 'contacts.upsert').catch(() => {});
+      } else if (c.id && String(c.id).includes('@lid') && c.phoneNumber) {
+        db.upsertLidMap(c.id, c.phoneNumber, name || '', 'contacts.upsert').catch(() => {});
+      }
+    }
+  });
+
+  sock.ev.on('contacts.update', (contacts) => {
+    for (const c of contacts || []) {
+      const name = c.notify || c.name || c.verifiedName;
+      if (c.id && name) state.contacts.set(jidNormalizedUser(c.id), name);
+      if (c.lid && c.id && String(c.id).includes('@s.whatsapp.net')) {
+        db.upsertLidMap(c.lid, c.id, name || '', 'contacts.update').catch(() => {});
+      } else if (c.id && String(c.id).includes('@lid') && c.phoneNumber) {
+        db.upsertLidMap(c.id, c.phoneNumber, name || '', 'contacts.update').catch(() => {});
+      }
+    }
+  });
+
+  sock.ev.on('messaging-history.set', async ({ messages }) => {
+    for (const msg of messages || []) {
+      harvestLidFromMessage(msg);
+      if (msg.message?.pollUpdateMessage && state.activePolls.has(msg.message.pollUpdateMessage.pollCreationMessageKey?.id)) {
+        sock.ev.emit('messages.upsert', { messages: [msg], type: 'append' });
+      }
     }
   });
 
@@ -232,19 +392,17 @@ async function startWhatsApp() {
     for (const msg of messages) {
       try {
         if (!msg.message) continue;
+        harvestLidFromMessage(msg);
+
         if (msg.message.pollCreationMessage || msg.message.pollCreationMessageV3) {
-          messageStore.set(msg.key.id, msg);
+          await db.saveSentMessage(msg.key, msg.message);
         }
 
         if (msg.message.pollUpdateMessage) {
           if (state.settings.EMERGENCY_STOP === 'TRUE') continue;
           const pu = msg.message.pollUpdateMessage;
           const pollId = pu.pollCreationMessageKey?.id;
-          if (pollId && pollId === state.settings.OUTREACH_AVAIL_POLL_ID) {
-            const voterJid = jidNormalizedUser(msg.key.fromMe ? sock.user?.id : (msg.key.participant || msg.key.remoteJid));
-            await outreachMaster.handleAvailabilityVote({ voterJid, pushName: msg.pushName || '', selectedOptions: [] });
-            continue;
-          }
+
           const poll = state.activePolls.get(pollId);
           if (poll && poll.secret) {
             const { decrypted, voterJid } = tryDecryptVote(pu, msg, poll);
@@ -269,18 +427,47 @@ async function startWhatsApp() {
           || inner.editedMessage?.message?.protocolMessage?.editedMessage?.conversation
           || '';
         const chatJid = msg.key.remoteJid;
-        if (chatJid === state.settings.CONTROL_GROUP_JID) {
-          console.log('[Control Rx]', { fromMe: msg.key.fromMe, keys: Object.keys(msg.message), text: text.slice(0, 40) });
-        }
         if (!text) continue;
 
         const senderJid = jidNormalizedUser(msg.key.fromMe ? sock.user?.id : (msg.key.participant || chatJid));
         const quotedId = inner.extendedTextMessage?.contextInfo?.stanzaId || msg.message.extendedTextMessage?.contextInfo?.stanzaId || null;
 
-        await processIncomingMessage({ sock, chatJid, senderJid, text, quotedId, sendControlMsg, sendPoll, enqueuePoll, sendDM, editControlMsg, deleteControlMsg, sendGroupMentionText });
+        // Structured logging for all 3 control groups
+        const pollCtrlJid = quiz.getPollControlJid?.();
+        const outreachCtrlJid = outreachMaster.getOutreachControlJid?.();
+        if (chatJid === state.settings.CONTROL_GROUP_JID) {
+          console.log('[CMD:Sandbox]', { fromMe: msg.key.fromMe, text: text.slice(0, 50) });
+        } else if (outreachCtrlJid && chatJid === outreachCtrlJid) {
+          console.log('[CMD:Outreach]', { fromMe: msg.key.fromMe, text: text.slice(0, 50) });
+        } else if (pollCtrlJid && chatJid === pollCtrlJid) {
+          console.log('[CMD:PollCtrl]', { fromMe: msg.key.fromMe, text: text.slice(0, 50) });
+          await quiz.handleIncoming({
+            sock,
+            chatJid,
+            senderJid,
+            text,
+            globalEmergencyStop: state.settings.EMERGENCY_STOP === 'TRUE',
+          });
+          continue;
+        }
+
+        await processIncomingMessage({
+          sock,
+          chatJid,
+          senderJid,
+          text,
+          quotedId,
+          sendControlMsg,
+          sendPoll,
+          enqueuePoll,
+          sendDM,
+          editControlMsg,
+          deleteControlMsg,
+          sendGroupMentionText,
+        });
       } catch (err) {
-        console.error('[WA Message Error]', err);
-        await sendControlMsg(`⚠️ Error: ${err.message}`).catch(() => {});
+        console.error('[WA Message Error]', err.message);
+        await telegram.sendAdminAlert(`<b>WA Message Error:</b> <code>${err.message}</code>`).catch(() => {});
       }
     }
   });
@@ -291,10 +478,10 @@ async function startWhatsApp() {
         if (update.pollUpdates) {
           if (state.settings.EMERGENCY_STOP === 'TRUE') continue;
           if (key.id === state.settings.OUTREACH_AVAIL_POLL_ID) {
-            const pollMsg = messageStore.get(key.id);
+            const pollMsg = await db.getSentMessage(key);
             const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
             const agg = getAggregateVotesInPollMessage({
-              message: pollMsg?.message || { pollCreationMessageV3: { options: days.map((o) => ({ optionName: o })) } },
+              message: pollMsg || { pollCreationMessageV3: { options: days.map((o) => ({ optionName: o })) } },
               pollUpdates: update.pollUpdates,
             });
             for (const u of update.pollUpdates) {
@@ -306,15 +493,18 @@ async function startWhatsApp() {
               const pickedDays = agg.filter((a) =>
                 a.voters.some((v) => v === voterJid || (voterPhone && normalizePhone(v) === voterPhone))
               ).map((a) => a.name);
-              await outreachMaster.handleAvailabilityVote({ voterJid, pushName: '', selectedOptions: pickedDays });
+              if (pickedDays.length) {
+                await outreachMaster.handleAvailabilityVote({ voterJid, pushName: '', selectedOptions: pickedDays });
+              }
             }
             continue;
           }
+
           const poll = state.activePolls.get(key.id);
           if (!poll) continue;
-          const pollMsg = messageStore.get(key.id);
+          const pollMsg = await db.getSentMessage(key);
           const agg = getAggregateVotesInPollMessage({
-            message: pollMsg?.message || buildFallbackPollMsg(poll),
+            message: pollMsg || buildFallbackPollMsg(poll),
             pollUpdates: update.pollUpdates,
           });
 
@@ -332,25 +522,22 @@ async function startWhatsApp() {
             }
           }
         }
-
-        const editedText = update.message?.editedMessage?.message?.conversation
-          || update.message?.editedMessage?.message?.extendedTextMessage?.text;
-        if (editedText && !state.sentMsgIds.has(key.id)) {
-          const senderJid = jidNormalizedUser(key.fromMe ? sock.user?.id : (key.participant || key.remoteJid));
-          await processIncomingMessage({ sock, chatJid: key.remoteJid, senderJid, text: editedText, quotedId: null, sendControlMsg, sendPoll, enqueuePoll, sendDM, editControlMsg, deleteControlMsg, sendGroupMentionText });
-        }
       } catch (err) {
-        console.error('[WA Update Error]', err);
-        await sendControlMsg(`⚠️ Update Error: ${err.message}`).catch(() => {});
+        console.error('[WA Update Error]', err.message);
       }
     }
   });
 
   sock.ev.on('group-participants.update', async ({ id, participants, action }) => {
     try {
+      if (id) groupCache.del(id);
       if (state.settings.EMERGENCY_STOP !== 'TRUE') {
         await memberTracker.handleParticipantEvent({ groupJid: id, participants, action, sendControlMsg, sock });
-        await outreachMaster.checkKeywordGroupDiscovery({ sock, groupJid: id, sendNotice: (t) => sendGroupText(outreachMaster.getOutreachControlJid(), t) });
+        await outreachMaster.checkKeywordGroupDiscovery({
+          sock,
+          groupJid: id,
+          sendNotice: (t) => sendGroupText(outreachMaster.getOutreachControlJid(), t),
+        });
       }
       const binding = state.bindings.find((b) => b.groupJid === id && b.trackJoins);
       if (!binding) return;
@@ -388,15 +575,18 @@ async function startWhatsApp() {
         }
       }
     } catch (err) {
-      console.error('[WA Group Update Error]', err);
+      console.error('[WA Group Update Error]', err.message);
     }
   });
 }
 
 function stopWhatsApp() {
   isConnected = false;
-  try { sock?.ev?.removeAllListeners(); } catch {}
-  try { sock?.end(new Error('shutdown')); } catch {}
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  cleanupSocket();
 }
 
 module.exports = {
@@ -413,3 +603,4 @@ module.exports = {
   getSock: () => sock,
   getStatus: () => ({ isConnected, latestQRDataUrl }),
 };
+

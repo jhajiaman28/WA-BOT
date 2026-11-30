@@ -1,3 +1,4 @@
+const db = require('./db');
 const { formatISTDate, formatISTTimestamp, normalizePhone, MASTER_SHEET_ID } = require('./config');
 const google = require('./google');
 const { state } = require('./state');
@@ -35,6 +36,8 @@ async function resolvePhoneJid(participantObj, sock, groupKey = '') {
   if (rawId.endsWith('@s.whatsapp.net')) return rawId;
 
   if (rawId.endsWith('@lid')) {
+    const pgPhone = db.getPhoneForLid(rawId);
+    if (pgPhone) return `${normalizePhone(pgPhone)}@s.whatsapp.net`;
     try {
       const mapped = await sock?.signalRepository?.lidMapping?.getPNForLID?.(rawId);
       if (mapped) return mapped;
@@ -369,3 +372,4 @@ module.exports = {
   handleParticipantEvent,
   syncOfflineChanges,
 };
+
