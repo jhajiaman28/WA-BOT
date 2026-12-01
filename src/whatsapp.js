@@ -1,9 +1,7 @@
-const fs = require('fs');
 const crypto = require('crypto');
 const NodeCache = require('node-cache');
 const {
   default: makeWASocket,
-  useMultiFileAuthState,
   makeCacheableSignalKeyStore,
   DisconnectReason,
   getAggregateVotesInPollMessage,
@@ -15,7 +13,7 @@ const {
 } = require('@whiskeysockets/baileys');
 const pino = require('pino');
 const QRCode = require('qrcode');
-const { AUTH_DIR, normalizePhone } = require('./config');
+const { normalizePhone } = require('./config');
 const db = require('./db');
 const google = require('./google');
 const { state } = require('./state');
@@ -31,7 +29,6 @@ let latestQRDataUrl = null;
 let isConnected = false;
 let hasSentBootNotice = false;
 let hasSentQrAlert = false;
-let hasRestoredLegacyAuth = false;
 let reconnectTimer = null;
 let reconnectAttempts = 0;
 let consecutive405 = 0;
@@ -307,28 +304,15 @@ async function startWhatsApp({ manual = false } = {}) {
   let saveCreds;
 
   try {
-    if (db.isDbReady()) {
-      const pgAuth = await db.usePostgresAuthState('primary');
-      authState = {
-        creds: pgAuth.state.creds,
-        keys: makeCacheableSignalKeyStore(pgAuth.state.keys, logger),
-      };
-      saveCreds = pgAuth.saveCreds;
-    } else {
-      if (!hasRestoredLegacyAuth) {
-        await google.restoreAuthFromDrive();
-        hasRestoredLegacyAuth = true;
-      }
-      const fileAuth = await useMultiFileAuthState(AUTH_DIR);
-      authState = {
-        creds: fileAuth.state.creds,
-        keys: makeCacheableSignalKeyStore(fileAuth.state.keys, logger),
-      };
-      saveCreds = async () => {
-        await fileAuth.saveCreds();
-        google.scheduleAuthSyncToDrive();
-      };
+    if (!db.isDbReady()) {
+      throw new Error('Supabase PostgreSQL (DATABASE_URL) is required for WhatsApp auth.');
     }
+    const pgAuth = await db.usePostgresAuthState('primary');
+    authState = {
+      creds: pgAuth.state.creds,
+      keys: makeCacheableSignalKeyStore(pgAuth.state.keys, logger),
+    };
+    saveCreds = pgAuth.saveCreds;
   } catch (err) {
     console.error('[SOCKET] Auth load failed:', err?.message || err);
     scheduleReconnect(15000);
@@ -336,7 +320,7 @@ async function startWhatsApp({ manual = false } = {}) {
   }
 
   const { version, source } = await resolveWaVersion();
-  console.log(`[SOCKET] Connecting Baileys v${version.join('.')} (${source}, auth=${db.isDbReady() ? 'supabase-pg' : 'legacy-sheet'})...`);
+  console.log(`[SOCKET] Connecting Baileys v${version.join('.')} (${source}, auth=supabase-pg)...`);
 
   sock = makeWASocket({
     version,
@@ -433,7 +417,7 @@ async function startWhatsApp({ manual = false } = {}) {
         if (db.isDbReady()) {
           await db.clearPostgresAuth('primary');
         } else {
-          fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+          fs.rmSync({ recursive: true, force: true });
           await google.clearAuthInSheet();
         }
         await telegram.sendAdminAlert('<b>WhatsApp Logged Out.</b> Cleared stale session — send /qr to re-link.').catch(() => {});
@@ -698,7 +682,7 @@ module.exports = {
     if (db.isDbReady()) {
       await db.clearPostgresAuth('primary');
     } else {
-      fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+      fs.rmSync({ recursive: true, force: true });
       await google.clearAuthInSheet();
     }
     hasSentQrAlert = false;

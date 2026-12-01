@@ -1,5 +1,6 @@
-const { formatISTDate, formatISTTimestamp, normalizePhone, getISTNow } = require('./config');
+const { formatISTDate, normalizePhone, getISTNow } = require('./config');
 const google = require('./google');
+const db = require('./db');
 const { state, saveSetting } = require('./state');
 
 const DEFAULT_MASTER_OUTREACH_ID = '1PhV_QxyRAt1CkMr1CHRndl8DkAZMueId5vq221R6H9g';
@@ -12,8 +13,17 @@ const FORM_ENTRIES = {
   event: 'entry.303972880',
 };
 
+const MASTER_HEADERS = [
+  'S. No.', 'Name', 'Phone', 'Primary_Group', 'All_Groups', 'Event / Source',
+  'Member_Status', 'Role', 'College / Institute', 'Assigned_Caller', 'Call_Status',
+  'Response', 'Activity_Interest', 'Next_FollowUp_Date', 'Notes & TG_Log',
+];
+const TODAY_HEADERS = [
+  'Caller', 'S. No.', 'Contact Name', 'Phone', 'Event / Source',
+  'Role / College', 'Log Call Link', 'Logged Today?',
+];
 const DAYS_OF_WEEK = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-let dirCache = { map: new Map(), fetchedAt: 0 };
+let dirCache = { map: new Map(), skipped: [], fetchedAt: 0 };
 const alertedKeywordGroups = new Set();
 
 function getOutreachSheetId() {
@@ -35,6 +45,28 @@ function getCallersGroupJid() {
 function last10(phoneOrJid = '') {
   const digits = normalizePhone(phoneOrJid);
   return digits.length >= 10 ? digits.slice(-10) : '';
+}
+
+function parseDateComparable(str = '') {
+  const m = String(str || '').trim().match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+  if (!m) return null;
+  const dd = Number(m[1]);
+  const mm = Number(m[2]);
+  const yy = m[3].length === 4 ? Number(m[3]) : 2000 + Number(m[3]);
+  return yy * 10000 + mm * 100 + dd;
+}
+
+function isSameCalendarDate(formTimestamp = '', todayStr = formatISTDate()) {
+  const datePart = String(formTimestamp || '').trim().split(/\s+/)[0];
+  const a = parseDateComparable(datePart);
+  const b = parseDateComparable(todayStr);
+  if (a !== null && b !== null) return a === b;
+  const us = datePart.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (us && b !== null) {
+    const asMDY = Number(us[3]) * 10000 + Number(us[1]) * 100 + Number(us[2]);
+    return asMDY === b;
+  }
+  return false;
 }
 
 function pickBetterName(a = '', b = '') {
@@ -68,12 +100,13 @@ function getExcludePhoneSet() {
 async function loadDirectorySources(force = false) {
   const FOUR_HOURS = 4 * 60 * 60 * 1000;
   if (!force && dirCache.fetchedAt && Date.now() - dirCache.fetchedAt < FOUR_HOURS) {
-    return dirCache.map;
+    return dirCache;
   }
 
   const masterId = getOutreachSheetId();
   const srcRows = await google.getRows(masterId, 'Directory_Sources!A2:G').catch(() => []);
   const map = new Map();
+  const skipped = [];
 
   for (const r of srcRows) {
     const srcName = (r[0] || '').trim();
@@ -100,21 +133,19 @@ async function loadDirectorySources(force = false) {
           source: prev.source || srcName,
         });
       }
-    } catch {
-      // ignore unshared external sheets
+    } catch (err) {
+      skipped.push(srcName || sid);
+      console.warn(`[Outreach Directory] Skipped "${srcName || sid}": ${err.message}`);
     }
   }
 
-  dirCache = { map, fetchedAt: Date.now() };
-  return map;
+  dirCache = { map, skipped, fetchedAt: Date.now() };
+  return dirCache;
 }
 
 function mergeTags(existing = '', incoming = '') {
   const parts = new Set(
-    String(existing || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean)
+    String(existing || '').split(',').map((s) => s.trim()).filter(Boolean)
   );
   if (incoming && incoming.trim()) parts.add(incoming.trim());
   return [...parts].join(', ');
@@ -136,7 +167,7 @@ function getActiveEventForGroup(groupName) {
 async function syncMasterOutreach({ forceDir = false, sendNotice = null }) {
   const masterId = getOutreachSheetId();
   const excludeSet = getExcludePhoneSet();
-  const dirMap = await loadDirectorySources(forceDir);
+  const { map: dirMap, skipped } = await loadDirectorySources(forceDir);
 
   const [curRows, exitRows] = await Promise.all([
     google.getRows(masterId, 'Master_Outreach!A2:O').catch(() => []),
@@ -147,9 +178,8 @@ async function syncMasterOutreach({ forceDir = false, sendNotice = null }) {
   const orderedPhones = [];
   for (const r of curRows) {
     const p10 = last10(r[2] || '');
-    if (!p10) continue;
-    const row = Array.from({ length: 15 }, (_, i) => (r[i] || '').trim());
-    byPhone.set(p10, row);
+    if (!p10 || byPhone.has(p10)) continue;
+    byPhone.set(p10, Array.from({ length: 15 }, (_, i) => (r[i] || '').trim()));
     orderedPhones.push(p10);
   }
 
@@ -159,6 +189,7 @@ async function syncMasterOutreach({ forceDir = false, sendNotice = null }) {
     if (p10) exitByPhone.set(p10, Array.from({ length: 17 }, (_, i) => (r[i] || '').trim()));
   }
 
+  let added = 0;
   const activeGroups = state.trackedGroups.filter((t) => t.status === 'ACTIVE' && t.includeInOutreach !== false);
   const groupCounts = new Map();
   const liveGroupPhones = new Map();
@@ -167,7 +198,7 @@ async function syncMasterOutreach({ forceDir = false, sendNotice = null }) {
     const gRows = await google.getRows(tg.sheetId, 'Current_Members!A2:B').catch(() => []);
     const pSet = new Set();
     for (const [gName, gId] of gRows) {
-      if (!gId || String(gId).includes('@lid')) continue;
+      if (!gId || String(gId).includes('@lid') || gId === 'Pending Phone') continue;
       const p10 = last10(gId);
       if (!p10 || excludeSet.has(p10)) continue;
       pSet.add(p10);
@@ -187,13 +218,13 @@ async function syncMasterOutreach({ forceDir = false, sendNotice = null }) {
           orderedPhones.push(p10);
           exitByPhone.delete(p10);
         } else {
-          const newRow = [
+          byPhone.set(p10, [
             '', bestName, `+91${p10}`, tg.groupName, tg.groupName, eventTag, 'Active',
             '', '', '', 'Not Called', '', '', '', '',
-          ];
-          byPhone.set(p10, newRow);
+          ]);
           orderedPhones.push(p10);
         }
+        added++;
       } else {
         const existing = byPhone.get(p10);
         existing[1] = pickBetterName(existing[1], bestName) || existing[1];
@@ -208,18 +239,16 @@ async function syncMasterOutreach({ forceDir = false, sendNotice = null }) {
 
   for (const [p10, info] of dirMap.entries()) {
     if (excludeSet.has(p10) || byPhone.has(p10) || exitByPhone.has(p10)) continue;
-    const newRow = [
+    byPhone.set(p10, [
       '', info.name || '(Pending Name)', `+91${p10}`, 'Directory Only', 'Directory Only', info.source, 'Active',
       '', '', '', 'Not Called', '', '', '', '',
-    ];
-    byPhone.set(p10, newRow);
+    ]);
     orderedPhones.push(p10);
+    added++;
   }
 
-  let added = 0;
   const finalRows = [];
-  for (let i = 0; i < orderedPhones.length; i++) {
-    const p10 = orderedPhones[i];
+  for (const p10 of orderedPhones) {
     const row = byPhone.get(p10);
     if (!row) continue;
 
@@ -235,23 +264,22 @@ async function syncMasterOutreach({ forceDir = false, sendNotice = null }) {
       row[3] = minGroup;
     }
 
-    if (joinedList.length > 0) {
+    if (joinedList.length > 0 && activeGroups.length > 0) {
       const stillInAny = joinedList.some((gn) => liveGroupPhones.get(gn)?.has(p10));
-      if (!stillInAny && activeGroups.length > 0) row[6] = 'Exited';
+      if (!stillInAny) row[6] = 'Exited';
     }
 
     row[0] = String(finalRows.length + 1);
     finalRows.push(row);
-    if (i >= curRows.length) added++;
   }
 
-  const headers = ['S. No.', 'Name', 'Phone', 'Primary_Group', 'All_Groups', 'Event / Source', 'Member_Status', 'Role', 'College / Institute', 'Assigned_Caller', 'Call_Status', 'Response', 'Activity_Interest', 'Next_FollowUp_Date', 'Notes & TG_Log'];
-  await google.rewriteTab(masterId, 'Master_Outreach', headers, finalRows);
+  await google.rewriteTab(masterId, 'Master_Outreach', MASTER_HEADERS, finalRows);
 
-  if (sendNotice && added > 0) {
-    await sendNotice(`🔄 *Master Outreach Synced:* +${added} new contact(s), ${finalRows.length} total active.`);
+  if (sendNotice) {
+    const skipNote = skipped.length ? ` (Skipped ${skipped.length} unshared directory source(s))` : '';
+    await sendNotice(`Master Outreach Synced: +${added} new, ${finalRows.length} total contacts.${skipNote}`);
   }
-  return { total: finalRows.length, added };
+  return { total: finalRows.length, added, skipped };
 }
 
 async function cleanExitedMembers({ target = 'all', sendNotice }) {
@@ -282,21 +310,22 @@ async function cleanExitedMembers({ target = 'all', sendNotice }) {
   }
 
   if (!moved) {
-    if (sendNotice) await sendNotice(`ℹ️ No matching \`Exited\` rows found for "${target}".`);
+    if (sendNotice) await sendNotice(`No matching Exited rows found for "${target}".`);
     return 0;
   }
 
-  const mHeaders = ['S. No.', 'Name', 'Phone', 'Primary_Group', 'All_Groups', 'Event / Source', 'Member_Status', 'Role', 'College / Institute', 'Assigned_Caller', 'Call_Status', 'Response', 'Activity_Interest', 'Next_FollowUp_Date', 'Notes & TG_Log'];
-  const eHeaders = [...mHeaders, 'Exit_Date', 'Exit_Action'];
-  await google.rewriteTab(masterId, 'Master_Outreach', mHeaders, kept);
-  await google.rewriteTab(masterId, 'Exit_List', eHeaders, exitRows);
-  if (sendNotice) await sendNotice(`🧹 Moved *${moved}* exited contact(s) to \`Exit_List\`.`);
+  await google.rewriteTab(masterId, 'Master_Outreach', MASTER_HEADERS, kept);
+  await google.rewriteTab(masterId, 'Exit_List', [...MASTER_HEADERS, 'Exit_Date', 'Exit_Action'], exitRows);
+  if (sendNotice) await sendNotice(`Moved ${moved} exited contact(s) to Exit_List.`);
   return moved;
 }
 
 async function sendWeeklyAvailabilityPoll({ sendPoll, sendNotice }) {
   const callersJid = getCallersGroupJid();
-  if (!callersJid) return;
+  if (!callersJid) {
+    if (sendNotice) await sendNotice('CALLERS_GROUP_JID is not set in Master Sheet Settings.');
+    return;
+  }
   const payload = {
     question: '📅 Weekly Call Availability — Select all days you can make outreach calls (update anytime before 10:00 AM):',
     options: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
@@ -306,14 +335,19 @@ async function sendWeeklyAvailabilityPoll({ sendPoll, sendNotice }) {
   if (sent?.key?.id) {
     await saveSetting('OUTREACH_AVAIL_POLL_ID', sent.key.id, 'Active weekly caller availability poll');
     await saveSetting('OUTREACH_AVAIL_VOTES', '{}', 'JSON map of caller JID to voted days');
-    if (sendNotice) await sendNotice('📅 Posted Weekly Caller Availability Poll in Callers Team group.');
+    if (sendNotice) await sendNotice('Posted Weekly Caller Availability Poll in Callers Team group.');
   }
 }
 
 async function handleAvailabilityVote({ voterJid, pushName, selectedOptions }) {
   let votes = {};
   try { votes = JSON.parse(state.settings.OUTREACH_AVAIL_VOTES || '{}'); } catch {}
-  const p10 = last10(voterJid);
+  let resolved = voterJid;
+  if (String(voterJid || '').includes('@lid')) {
+    const mapped = db.getPhoneByLid(voterJid);
+    if (mapped) resolved = mapped;
+  }
+  const p10 = last10(resolved);
   votes[p10 || voterJid] = { name: pushName || p10, days: selectedOptions || [] };
   await saveSetting('OUTREACH_AVAIL_VOTES', JSON.stringify(votes), 'JSON map of caller JID to voted days');
 }
@@ -331,7 +365,7 @@ function getAvailableCallersToday(rosterRows) {
       cap: Number(r[3]) || Number(state.settings.OUTREACH_DAILY_CAP || 5),
     }));
 
-  const voteEntries = Object.entries(votes);
+  const voteEntries = Object.entries(votes).filter(([, val]) => Array.isArray(val?.days) && val.days.length > 0);
   if (!voteEntries.length) return activeRoster;
 
   return activeRoster.filter((c) => {
@@ -348,22 +382,33 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice }) {
     google.getRows(masterId, 'Callers_Roster!A2:E').catch(() => []),
   ]);
 
+  if (!rosterRows.length) {
+    if (sendNotice) await sendNotice('Callers_Roster tab is empty in Master Outreach Sheet. Add active callers (Name, Phone, Yes, Daily_Cap) first.');
+    return;
+  }
+
   const availableCallers = getAvailableCallersToday(rosterRows);
   if (!availableCallers.length) {
-    if (sendNotice) await sendNotice('⚠️ No callers marked available for today—skipping daily assignment.');
+    if (sendNotice) await sendNotice('No callers marked available for today—skipping daily assignment.');
     return;
   }
 
   const todayStr = formatISTDate();
+  const todayNum = parseDateComparable(todayStr);
   const eligible = [];
   for (let i = 0; i < masterRows.length; i++) {
     const r = Array.from({ length: 15 }, (_, idx) => (masterRows[i][idx] || '').trim());
     if (r[6].toLowerCase() === 'exited' || !last10(r[2])) continue;
     const status = r[10] || 'Not Called';
-    const nextDate = r[13] || '';
-    const isDueFollowUp = (status === 'Callback Scheduled' || status === 'Not Answered') && (!nextDate || nextDate <= todayStr);
+    const nextNum = parseDateComparable(r[13] || '');
+    const isDueFollowUp = (status === 'Callback Scheduled' || status === 'Not Answered') && (nextNum === null || nextNum <= todayNum);
     const isNew = status === 'Not Called';
     if (isNew || isDueFollowUp) eligible.push({ rowIndex: i, row: r });
+  }
+
+  if (!eligible.length) {
+    if (sendNotice) await sendNotice('No eligible contacts (Not Called or due follow-ups) left in Master_Outreach.');
+    return;
   }
 
   const assignedByCaller = new Map(availableCallers.map((c) => [c.name, []]));
@@ -412,11 +457,8 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice }) {
     });
   }
 
-  const tHeaders = ['Caller', 'S. No.', 'Contact Name', 'Phone', 'Event / Source', 'Role / College', 'Log Call Link', 'Logged Today?'];
-  await google.rewriteTab(dashId, "Today's Calls", tHeaders, todaysCallsRows);
-
-  const mHeaders = ['S. No.', 'Name', 'Phone', 'Primary_Group', 'All_Groups', 'Event / Source', 'Member_Status', 'Role', 'College / Institute', 'Assigned_Caller', 'Call_Status', 'Response', 'Activity_Interest', 'Next_FollowUp_Date', 'Notes & TG_Log'];
-  await google.rewriteTab(masterId, 'Master_Outreach', mHeaders, masterRows);
+  await google.rewriteTab(dashId, "Today's Calls", TODAY_HEADERS, todaysCallsRows);
+  await google.rewriteTab(masterId, 'Master_Outreach', MASTER_HEADERS, masterRows);
 
   const callersJid = getCallersGroupJid();
   if (callersJid && sendGroupMentionText && summaryParts.length) {
@@ -427,11 +469,16 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice }) {
       mentions
     );
   }
-  if (sendNotice) await sendNotice(`✅ Assigned *${todaysCallsRows.length}* calls across *${summaryParts.length}* caller(s).`);
+  if (sendNotice) await sendNotice(`Assigned ${todaysCallsRows.length} calls across ${summaryParts.length} caller(s).`);
 }
 
 async function handleCallerUnavailable({ senderJid, sendGroupMentionText, sendNotice }) {
-  const p10 = last10(senderJid);
+  let resolved = senderJid;
+  if (String(senderJid || '').includes('@lid')) {
+    const mapped = db.getPhoneByLid(senderJid);
+    if (mapped) resolved = mapped;
+  }
+  const p10 = last10(resolved);
   const masterId = getOutreachSheetId();
   const dashId = getDashboardSheetId();
   const [rosterRows, todaysRows] = await Promise.all([
@@ -445,7 +492,7 @@ async function handleCallerUnavailable({ senderJid, sendGroupMentionText, sendNo
 
   const available = getAvailableCallersToday(rosterRows).filter((c) => c.name.toLowerCase() !== callerName.toLowerCase());
   if (!available.length) {
-    if (sendNotice) await sendNotice(`⚠️ *${callerName}* marked unavailable, but no other callers are available today.`);
+    if (sendNotice) await sendNotice(`${callerName} marked unavailable, but no other callers are available today.`);
     return true;
   }
 
@@ -462,8 +509,7 @@ async function handleCallerUnavailable({ senderJid, sendGroupMentionText, sendNo
   }
 
   if (idx > 0) {
-    const tHeaders = ['Caller', 'S. No.', 'Contact Name', 'Phone', 'Event / Source', 'Role / College', 'Log Call Link', 'Logged Today?'];
-    await google.rewriteTab(dashId, "Today's Calls", tHeaders, todaysRows);
+    await google.rewriteTab(dashId, "Today's Calls", TODAY_HEADERS, todaysRows);
     const mentions = [];
     const tags = [];
     for (const [name, cnt] of newlyAssigned.entries()) {
@@ -486,19 +532,25 @@ async function handleCallerUnavailable({ senderJid, sendGroupMentionText, sendNo
 async function syncFormResponsesAndReport({ sendNotice, sendReport = false }) {
   const masterId = getOutreachSheetId();
   const dashId = getDashboardSheetId();
-  const formRows = await google.getRows(masterId, 'Form Responses 1!A2:I').catch(() => []);
-  const masterRows = await google.getRows(masterId, 'Master_Outreach!A2:O').catch(() => []);
-  const todaysRows = await google.getRows(dashId, "Today's Calls!A2:H").catch(() => []);
+  const [formRows, masterRows, todaysRows] = await Promise.all([
+    google.getRows(masterId, 'Form Responses 1!A2:I').catch(() => []),
+    google.getRows(masterId, 'Master_Outreach!A2:O').catch(() => []),
+    google.getRows(dashId, "Today's Calls!A2:H").catch(() => []),
+  ]);
 
+  const todayStr = formatISTDate();
   const latestMap = new Map();
+  const todayLoggedPhones = new Set();
   const dupCounts = new Map();
+
   for (const f of formRows) {
     const p10 = last10(f[3] || '');
     if (!p10) continue;
     const key = `${p10}:${(f[1] || '').trim().toLowerCase()}`;
     dupCounts.set(key, (dupCounts.get(key) || 0) + 1);
+    if (isSameCalendarDate(f[0], todayStr)) todayLoggedPhones.add(p10);
     latestMap.set(p10, {
-      date: (f[0] || '').split(' ')[0] || formatISTDate(),
+      timestamp: (f[0] || '').trim(),
       caller: (f[1] || '').trim(),
       name: (f[2] || '').trim(),
       phone: p10,
@@ -527,16 +579,20 @@ async function syncFormResponsesAndReport({ sendNotice, sendReport = false }) {
     updated++;
   }
 
+  let todaysUpdated = 0;
   for (const t of todaysRows) {
     const p10 = last10(t[3] || '');
-    if (latestMap.has(p10)) t[7] = '✅ Done';
+    if (todayLoggedPhones.has(p10) && !(t[7] || '').includes('Done')) {
+      t[7] = '✅ Done';
+      todaysUpdated++;
+    }
   }
 
   if (updated > 0) {
-    const mHeaders = ['S. No.', 'Name', 'Phone', 'Primary_Group', 'All_Groups', 'Event / Source', 'Member_Status', 'Role', 'College / Institute', 'Assigned_Caller', 'Call_Status', 'Response', 'Activity_Interest', 'Next_FollowUp_Date', 'Notes & TG_Log'];
-    await google.rewriteTab(masterId, 'Master_Outreach', mHeaders, masterRows);
-    const tHeaders = ['Caller', 'S. No.', 'Contact Name', 'Phone', 'Event / Source', 'Role / College', 'Log Call Link', 'Logged Today?'];
-    await google.rewriteTab(dashId, "Today's Calls", tHeaders, todaysRows);
+    await google.rewriteTab(masterId, 'Master_Outreach', MASTER_HEADERS, masterRows);
+  }
+  if (todaysUpdated > 0) {
+    await google.rewriteTab(dashId, "Today's Calls", TODAY_HEADERS, todaysRows);
   }
 
   if (sendReport && sendNotice) {
@@ -549,10 +605,10 @@ async function syncFormResponsesAndReport({ sendNotice, sendReport = false }) {
       if ((t[7] || '').includes('Done')) cur.done++;
       stats.set(c, cur);
     }
-    const lines = [...stats.entries()].map(([c, s]) => `• *${c}:* ${s.done}/${s.total} ${s.done === s.total ? '✅' : '⚠️'}`);
+    const lines = [...stats.entries()].map(([c, s]) => `• ${c}: ${s.done}/${s.total} ${s.done === s.total ? '✅' : '⚠️'}`);
     const anomalies = [...dupCounts.values()].filter((v) => v >= 3).length;
     await sendNotice(
-      `📊 *Daily Call Accountability Report (${formatISTDate()})*\n${lines.length ? lines.join('\n') : 'No calls assigned today.'}${anomalies ? `\n\n🔔 *${anomalies}* item(s) pending your review (3+ submissions).` : ''}`
+      `Daily Call Accountability Report (${todayStr})\n${lines.length ? lines.join('\n') : 'No calls assigned today.'}${anomalies ? `\n\n${anomalies} item(s) pending review (3+ submissions).` : ''}`
     );
   }
 }
@@ -567,7 +623,7 @@ async function checkKeywordGroupDiscovery({ sock, groupJid, sendNotice }) {
   if (/(event|response|outreach|climate|vsc|readspace)/i.test(name)) {
     alertedKeywordGroups.add(groupJid);
     if (sendNotice) {
-      await sendNotice(`🔎 Detected group *${name}* (\`${groupJid}\`) matching outreach keywords.\nRun \`#track_members ${groupJid}\` in your Outreach Control group to start tracking it.`);
+      await sendNotice(`Detected outreach-matching group: ${name} (${groupJid}).`);
     }
   }
 }
@@ -584,3 +640,4 @@ module.exports = {
   syncFormResponsesAndReport,
   checkKeywordGroupDiscovery,
 };
+

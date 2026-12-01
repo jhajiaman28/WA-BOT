@@ -1,8 +1,6 @@
 const zlib = require('zlib');
-const fs = require('fs');
-const path = require('path');
 const { google } = require('googleapis');
-const { GOOGLE_SERVICE_ACCOUNT_JSON, GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, GOOGLE_OAUTH_REFRESH_TOKEN, MASTER_SHEET_ID, AUTH_DIR } = require('./config');
+const { GOOGLE_SERVICE_ACCOUNT_JSON, APPS_SCRIPT_URL, APPS_SCRIPT_SECRET } = require('./config');
 
 let sheetsClient = null;
 const retryQueue = [];
@@ -119,110 +117,21 @@ async function processRetryQueue(notifyFn) {
   }
 }
 
-async function restoreAuthFromDrive() {
-  fs.mkdirSync(AUTH_DIR, { recursive: true });
-  try {
-    const rows = await getRows(MASTER_SHEET_ID, 'WA_Session!A2:B');
-    let count = 0;
-    for (const [name, data] of rows) {
-      if (name && data) {
-        const plain = data.startsWith('GZ:')
-          ? zlib.gunzipSync(Buffer.from(data.slice(3), 'base64')).toString('utf8')
-          : data;
-        fs.writeFileSync(path.join(AUTH_DIR, name), plain);
-        count++;
-      }
-    }
-    console.log(`[Session] Restored ${count} auth files from Master Sheet.`);
-  } catch (err) {
-    console.error('[Session Restore]', err.message);
-  }
-}
-
-let syncTimer = null;
-function scheduleAuthSyncToDrive() {
-  if (syncTimer) clearTimeout(syncTimer);
-  syncTimer = setTimeout(() => syncAuthToSheet().catch((e) => console.error('[Session Sync]', e.message)), 1500);
-}
-
-async function syncAuthToSheet() {
-  if (!fs.existsSync(AUTH_DIR)) return;
-  const sheets = initSheetsClient();
-  let files = fs.readdirSync(AUTH_DIR).filter((f) => fs.statSync(path.join(AUTH_DIR, f)).isFile());
-  const preKeys = files.filter((f) => f.startsWith('pre-key-')).sort((a, b) => {
-    const na = parseInt(a.replace(/\D/g, ''), 10) || 0;
-    const nb = parseInt(b.replace(/\D/g, ''), 10) || 0;
-    return na - nb;
-  });
-  if (preKeys.length > 60) {
-    const toRemove = preKeys.slice(0, preKeys.length - 60);
-    for (const f of toRemove) fs.unlinkSync(path.join(AUTH_DIR, f));
-    files = files.filter((f) => !toRemove.includes(f));
-  }
-  const rows = [['File_Name', 'Data']];
-  for (const name of files) {
-    const content = fs.readFileSync(path.join(AUTH_DIR, name), 'utf8');
-    const encoded = content.length > 40000
-      ? 'GZ:' + zlib.gzipSync(Buffer.from(content, 'utf8')).toString('base64')
-      : content;
-    if (encoded.length <= 49000) rows.push([name, encoded]);
-  }
-  await sheets.spreadsheets.values.clear({ spreadsheetId: MASTER_SHEET_ID, range: 'WA_Session!A1:B' });
-  await updateRange(MASTER_SHEET_ID, 'WA_Session!A1', rows, 'RAW');
-}
-
-
-async function clearAuthInSheet() {
-  try {
-    const sheets = initSheetsClient();
-    await sheets.spreadsheets.values.clear({ spreadsheetId: MASTER_SHEET_ID, range: 'WA_Session!A2:B' });
-    console.log('[Session] Cleared stale WA_Session from Master Sheet.');
-  } catch (err) {
-    console.error('[Session Clear]', err.message);
-  }
-}
-
-
-function getServiceAccountEmail() {
-  if (!GOOGLE_SERVICE_ACCOUNT_JSON) return '';
-  const raw = GOOGLE_SERVICE_ACCOUNT_JSON.trim().startsWith('{')
-    ? GOOGLE_SERVICE_ACCOUNT_JSON
-    : Buffer.from(GOOGLE_SERVICE_ACCOUNT_JSON, 'base64').toString('utf8');
-  return JSON.parse(raw).client_email || '';
-}
 
 async function createTrackerSpreadsheet(title) {
-  if (!GOOGLE_OAUTH_CLIENT_ID || !GOOGLE_OAUTH_CLIENT_SECRET || !GOOGLE_OAUTH_REFRESH_TOKEN) {
-    throw new Error('Missing OAuth env vars (GOOGLE_OAUTH_CLIENT_ID / SECRET / REFRESH_TOKEN) to create new spreadsheets, or pass an existing Sheet URL.');
-  }
-  const oauth2 = new google.auth.OAuth2(GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET);
-  oauth2.setCredentials({ refresh_token: GOOGLE_OAUTH_REFRESH_TOKEN });
-  const userSheets = google.sheets({ version: 'v4', auth: oauth2 });
-  const userDrive = google.drive({ version: 'v3', auth: oauth2 });
-
-  const created = await userSheets.spreadsheets.create({
-    requestBody: {
-      properties: { title },
-      sheets: [
-        { properties: { title: 'Current_Members' } },
-        { properties: { title: 'Exited_Members' } },
-      ],
-    },
-  });
-  const sheetId = created.data.spreadsheetId;
-  const saEmail = getServiceAccountEmail();
-  if (saEmail) {
-    await userDrive.permissions.create({
-      fileId: sheetId,
-      requestBody: { type: 'user', role: 'writer', emailAddress: saEmail },
-      sendNotificationEmail: false,
+  if (APPS_SCRIPT_URL && APPS_SCRIPT_SECRET) {
+    const groupName = String(title || '').replace(/^Members\s*-\s*/i, '').trim() || title;
+    const res = await fetch(APPS_SCRIPT_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ secret: APPS_SCRIPT_SECRET, action: 'clone_tracker', groupName }),
+      redirect: 'follow',
     });
+    const data = await res.json().catch(() => null);
+    if (data?.ok && data?.sheetId) return data.sheetId;
+    throw new Error(`Apps Script clone failed: ${data?.error || res.status}`);
   }
-
-  await updateRange(sheetId, 'Current_Members!A1:E1', [['Name', 'Phone_or_ID', 'Entry_Type', 'Joined_Date', 'Joined_Time']], 'RAW');
-  await updateRange(sheetId, 'Exited_Members!A1:E1', [['Name', 'Phone_or_ID', 'Exit_Date', 'Exit_Time', 'Action']], 'RAW');
-  await formatTrackerSheet(sheetId).catch(() => {});
-  return sheetId;
+  throw new Error('Configure APPS_SCRIPT_URL & APPS_SCRIPT_SECRET or pass an existing Google Sheet URL.');
 }
 
 async function createTabIfMissing(spreadsheetId, tabName) {
@@ -305,10 +214,6 @@ module.exports = {
   insertColumnAt,
   safeExecute,
   processRetryQueue,
-  restoreAuthFromDrive,
-  scheduleAuthSyncToDrive,
-  syncAuthToSheet,
-  clearAuthInSheet,
   createTrackerSpreadsheet,
   createTabIfMissing,
   rewriteTab,
@@ -316,3 +221,4 @@ module.exports = {
   formatTrackerSheet,
   getRetryCount: () => retryQueue.length,
 };
+

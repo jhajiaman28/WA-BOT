@@ -7,6 +7,7 @@ const dailyPosts = require('./categories/dailyPosts');
 const reminders = require('./reminders');
 const outreachMaster = require('./outreachMaster');
 const memberTracker = require('./memberTracker');
+const quiz = require('./quiz');
 const { generateTauntOption } = require('./ai');
 
 let polling = false;
@@ -96,6 +97,7 @@ const TG_HELP = `<b>WA-BOT v2 — Telegram Control Plane</b>
 /study [test] [DD/MM/YY]
 /vidya [test] [DD/MM/YY]
 /reminders — Run Gita non-voter reminder check
+/quiz [cmd] — Run Poll Preparation command (e.g. /quiz #status)
 
 <b>Outreach &amp; Callers</b>
 /outreach_sync — Sync Master Outreach Sheet
@@ -292,6 +294,27 @@ ${RENDER_EXTERNAL_URL}/qr`);
       sendControlMsg: (m) => sendText(chatId, esc(m)),
       binding,
     });
+    return;
+  }
+
+  if (cmd === '/quiz') {
+    const qText = args.join(' ').trim() || '#help';
+    const pollCtrlJid = quiz.getPollControlJid?.() || state.settings.CONTROL_GROUP_JID;
+    const ownerJid = `${require('./config').OWNER_PHONE || 'owner'}@s.whatsapp.net`;
+    const fakeSock = {
+      sendMessage: async (_jid, payload) => {
+        if (payload?.text) await sendText(chatId, esc(payload.text));
+      },
+      groupFetchAllParticipating: () => waBridge?.getSock?.()?.groupFetchAllParticipating?.() || {},
+    };
+    const handled = await quiz.handleIncoming({
+      sock: fakeSock,
+      chatJid: pollCtrlJid,
+      senderJid: ownerJid,
+      text: qText,
+      globalEmergencyStop: state.settings.EMERGENCY_STOP === 'TRUE',
+    });
+    if (!handled) await sendText(chatId, `Quiz command not recognized: <code>${esc(qText)}</code>`);
     return;
   }
 
