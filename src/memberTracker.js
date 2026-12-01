@@ -64,9 +64,13 @@ function resolveName(rawJid, resolvedJid, groupKey = '', extMap = new Map()) {
   return cached || '(Pending Name)';
 }
 
+function isLidValue(val = '') {
+  return String(val).includes('@lid');
+}
+
 function formatID(jid) {
   if (!jid) return '';
-  if (jid.endsWith('@lid')) return jid;
+  if (isLidValue(jid)) return 'Pending Phone';
   const clean = normalizePhone(jid);
   return clean ? `+${clean}` : jid;
 }
@@ -248,8 +252,18 @@ async function handleParticipantEvent({ groupJid, participants, action, sendCont
   const groupKey = binding?.bindKey || '';
   const { date, time } = splitDateTime();
 
-  const curRows = await google.getRows(tracked.sheetId, 'Current_Members!A2:E').catch(() => []);
-  const exitRows = await google.getRows(tracked.sheetId, 'Exited_Members!A2:E').catch(() => []);
+  let curRows, exitRows;
+  try {
+    curRows = await google.getRows(tracked.sheetId, 'Current_Members!A2:E');
+    exitRows = await google.getRows(tracked.sheetId, 'Exited_Members!A2:E');
+  } catch (err) {
+    if (String(err.message || '').includes('404') || String(err.message || '').includes('not found')) {
+      console.warn(`[MemberTracker] Sheet ${tracked.sheetId} missing for ${tracked.groupName} — skipping event.`);
+      return;
+    }
+    curRows = [];
+    exitRows = [];
+  }
   let curChanged = false;
   let exitChanged = false;
 
@@ -313,8 +327,18 @@ async function syncOfflineChanges(sock) {
         liveEntries.push({ rawJid: p.id, resolvedJid, idStr, rawIdStr });
       }
 
-      const curRows = await google.getRows(tracked.sheetId, 'Current_Members!A2:E').catch(() => []);
-      const exitRows = await google.getRows(tracked.sheetId, 'Exited_Members!A2:E').catch(() => []);
+      let curRows, exitRows;
+      try {
+        curRows = await google.getRows(tracked.sheetId, 'Current_Members!A2:E');
+        exitRows = await google.getRows(tracked.sheetId, 'Exited_Members!A2:E');
+      } catch (err) {
+        if (String(err.message || '').includes('404') || String(err.message || '').includes('not found')) {
+          console.warn(`[MemberTracker OfflineSync] Sheet ${tracked.sheetId} missing for ${tracked.groupName} — skipping.`);
+          continue;
+        }
+        curRows = [];
+        exitRows = [];
+      }
       let curChanged = false;
       let exitChanged = false;
 
@@ -322,7 +346,8 @@ async function syncOfflineChanges(sock) {
       for (const r of curRows) {
         const rowId = (r[1] || '').trim();
         if (!rowId) continue;
-        if (!liveAllIds.has(rowId)) {
+        const isPendingOrLid = rowId === 'Pending Phone' || isLidValue(rowId);
+        if (!isPendingOrLid && !liveAllIds.has(rowId)) {
           const exIdx = exitRows.findIndex((e) => (e[1] || '').trim() === rowId);
           const row = [r[0] || '(Pending Name)', rowId, date, time, 'Left/Removed (Offline Sync)'];
           if (exIdx >= 0) exitRows[exIdx] = row;
@@ -332,7 +357,7 @@ async function syncOfflineChanges(sock) {
         } else {
           const match = liveEntries.find((e) => e.idStr === rowId || e.rawIdStr === rowId);
           if (match) {
-            if (rowId.endsWith('@lid') && !match.idStr.endsWith('@lid')) {
+            if ((isLidValue(rowId) || rowId === 'Pending Phone') && match.idStr !== 'Pending Phone' && !isLidValue(match.idStr)) {
               r[1] = match.idStr;
               curChanged = true;
             }

@@ -9,7 +9,9 @@ const {
   getAggregateVotesInPollMessage,
   decryptPollVote,
   jidNormalizedUser,
+  Browsers,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
 } = require('@whiskeysockets/baileys');
 const pino = require('pino');
 const QRCode = require('qrcode');
@@ -28,8 +30,14 @@ let sock = null;
 let latestQRDataUrl = null;
 let isConnected = false;
 let hasSentBootNotice = false;
+let hasSentQrAlert = false;
 let hasRestoredLegacyAuth = false;
 let reconnectTimer = null;
+let reconnectAttempts = 0;
+let consecutive405 = 0;
+let lastDisconnectCode = null;
+let reconnectPaused = false;
+let lastKnownVersion = [2, 3000, 1043857760];
 
 const groupCache = new NodeCache({ stdTTL: 600, useClones: false });
 const msgRetryCounterCache = new NodeCache({ stdTTL: 600, useClones: false });
@@ -234,7 +242,61 @@ function cleanupSocket() {
   }
 }
 
-async function startWhatsApp() {
+function scheduleReconnect(baseDelayMs = 15000) {
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectAttempts += 1;
+  const delay = Math.min(180000, baseDelayMs * Math.pow(2, Math.min(reconnectAttempts - 1, 4)));
+  console.log(`[SOCKET] Scheduling reconnect #${reconnectAttempts} in ${Math.round(delay / 1000)}s...`);
+  reconnectTimer = setTimeout(() => {
+    startWhatsApp().catch((err) => {
+      console.error('[SOCKET] Unexpected startWhatsApp error:', err?.message || err);
+      scheduleReconnect(15000);
+    });
+  }, delay);
+}
+
+async function resolveWaVersion() {
+  // 1. Live WA Web client_revision from web.whatsapp.com/sw.js (avoids 405 client_too_old)
+  if (typeof fetchLatestWaWebVersion === 'function') {
+    try {
+      const live = await Promise.race([
+        fetchLatestWaWebVersion({}),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('wa-web timeout')), 8000)),
+      ]);
+      if (Array.isArray(live?.version) && live.version.length === 3 && !live.error) {
+        lastKnownVersion = live.version;
+        return { version: live.version, source: 'wa-web-live' };
+      }
+    } catch (e) {
+      console.warn(`[SOCKET] fetchLatestWaWebVersion fallback: ${e?.message}`);
+    }
+  }
+  // 2. Baileys repo latest version
+  try {
+    const repo = await Promise.race([
+      fetchLatestBaileysVersion(),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('baileys-ver timeout')), 8000)),
+    ]);
+    if (Array.isArray(repo?.version) && repo.version.length === 3) {
+      lastKnownVersion = repo.version;
+      return { version: repo.version, source: 'baileys-repo' };
+    }
+  } catch (e) {
+    console.warn(`[SOCKET] fetchLatestBaileysVersion fallback: ${e?.message}`);
+  }
+  return { version: lastKnownVersion, source: 'cached' };
+}
+
+async function startWhatsApp({ manual = false } = {}) {
+  if (String(process.env.WA_CONNECT || 'true').toLowerCase() === 'false') {
+    console.log('[SOCKET] WA_CONNECT=false — WhatsApp connection disabled (staging mode).');
+    return;
+  }
+  if (manual) {
+    reconnectAttempts = 0;
+    consecutive405 = 0;
+    reconnectPaused = false;
+  }
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
@@ -244,35 +306,41 @@ async function startWhatsApp() {
   let authState;
   let saveCreds;
 
-  if (db.isDbReady()) {
-    const pgAuth = await db.usePostgresAuthState('primary');
-    authState = {
-      creds: pgAuth.state.creds,
-      keys: makeCacheableSignalKeyStore(pgAuth.state.keys, logger),
-    };
-    saveCreds = pgAuth.saveCreds;
-  } else {
-    // Legacy fallback ONLY on cold boot (never overwrite live keys on 50-min reconnects)
-    if (!hasRestoredLegacyAuth) {
-      await google.restoreAuthFromDrive();
-      hasRestoredLegacyAuth = true;
+  try {
+    if (db.isDbReady()) {
+      const pgAuth = await db.usePostgresAuthState('primary');
+      authState = {
+        creds: pgAuth.state.creds,
+        keys: makeCacheableSignalKeyStore(pgAuth.state.keys, logger),
+      };
+      saveCreds = pgAuth.saveCreds;
+    } else {
+      if (!hasRestoredLegacyAuth) {
+        await google.restoreAuthFromDrive();
+        hasRestoredLegacyAuth = true;
+      }
+      const fileAuth = await useMultiFileAuthState(AUTH_DIR);
+      authState = {
+        creds: fileAuth.state.creds,
+        keys: makeCacheableSignalKeyStore(fileAuth.state.keys, logger),
+      };
+      saveCreds = async () => {
+        await fileAuth.saveCreds();
+        google.scheduleAuthSyncToDrive();
+      };
     }
-    const fileAuth = await useMultiFileAuthState(AUTH_DIR);
-    authState = {
-      creds: fileAuth.state.creds,
-      keys: makeCacheableSignalKeyStore(fileAuth.state.keys, logger),
-    };
-    saveCreds = async () => {
-      await fileAuth.saveCreds();
-      google.scheduleAuthSyncToDrive();
-    };
+  } catch (err) {
+    console.error('[SOCKET] Auth load failed:', err?.message || err);
+    scheduleReconnect(15000);
+    return;
   }
 
-  const { version } = await fetchLatestBaileysVersion();
-  console.log(`[SOCKET] Connecting Baileys v${version.join('.')} (auth=${db.isDbReady() ? 'supabase-pg' : 'legacy-sheet'})...`);
+  const { version, source } = await resolveWaVersion();
+  console.log(`[SOCKET] Connecting Baileys v${version.join('.')} (${source}, auth=${db.isDbReady() ? 'supabase-pg' : 'legacy-sheet'})...`);
 
   sock = makeWASocket({
     version,
+    browser: Browsers.macOS('Chrome'),
     auth: authState,
     logger,
     markOnlineOnConnect: false,
@@ -306,12 +374,20 @@ async function startWhatsApp() {
     if (qr) {
       latestQRDataUrl = await QRCode.toDataURL(qr);
       console.log('[SOCKET] Fresh QR generated.');
-      await telegram.sendAdminAlert('WhatsApp requires QR login. Send /qr to get the link.').catch(() => {});
+      if (!hasSentQrAlert) {
+        hasSentQrAlert = true;
+        await telegram.sendAdminAlert('WhatsApp requires QR login. Send /qr to get the link.').catch(() => {});
+      }
     }
 
     if (connection === 'open') {
       isConnected = true;
       latestQRDataUrl = null;
+      hasSentQrAlert = false;
+      reconnectAttempts = 0;
+      consecutive405 = 0;
+      lastDisconnectCode = null;
+      reconnectPaused = false;
       console.log('[SOCKET] WhatsApp Connected.');
 
       // Cold-boot-only notice (no 50-minute WhatsApp spam!)
@@ -332,9 +408,26 @@ async function startWhatsApp() {
     if (connection === 'close') {
       isConnected = false;
       const code = lastDisconnect?.error?.output?.statusCode;
-      console.log(`[SOCKET] Disconnected (code=${code || 'unknown'}).`);
+      lastDisconnectCode = code || lastDisconnect?.error?.message || 'unknown';
+      console.log(`[SOCKET] Disconnected (code=${lastDisconnectCode}).`);
+
+      if (code === 405) {
+        consecutive405 += 1;
+        if (consecutive405 >= 5) {
+          reconnectPaused = true;
+          console.error('[SOCKET] 5 consecutive 405 rejections — pausing auto-reconnect to protect WhatsApp account.');
+          await telegram.sendAdminAlert(
+            '<b>WhatsApp paused after 5x error 405</b> to protect your account from rapid reconnects.\nSend /reconnect to retry, or /reset_auth to clear session &amp; scan a fresh QR.'
+          ).catch(() => {});
+          return;
+        }
+        scheduleReconnect(20000);
+        return;
+      }
+
+      consecutive405 = 0;
       if (code !== DisconnectReason.loggedOut) {
-        reconnectTimer = setTimeout(() => startWhatsApp().catch(console.error), 5000);
+        scheduleReconnect(10000);
       } else {
         console.error('[SOCKET] Logged out. Clearing stale auth & generating fresh QR...');
         if (db.isDbReady()) {
@@ -344,7 +437,7 @@ async function startWhatsApp() {
           await google.clearAuthInSheet();
         }
         await telegram.sendAdminAlert('<b>WhatsApp Logged Out.</b> Cleared stale session — send /qr to re-link.').catch(() => {});
-        reconnectTimer = setTimeout(() => startWhatsApp().catch(console.error), 3000);
+        scheduleReconnect(5000);
       }
     }
   });
@@ -600,7 +693,18 @@ module.exports = {
   sendDM,
   sendPoll,
   enqueuePoll,
+  resetAuthAndReconnect: async () => {
+    stopWhatsApp();
+    if (db.isDbReady()) {
+      await db.clearPostgresAuth('primary');
+    } else {
+      fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+      await google.clearAuthInSheet();
+    }
+    hasSentQrAlert = false;
+    await startWhatsApp({ manual: true });
+  },
   getSock: () => sock,
-  getStatus: () => ({ isConnected, latestQRDataUrl }),
+  getStatus: () => ({ isConnected, latestQRDataUrl, lastDisconnectCode, reconnectAttempts, reconnectPaused }),
 };
 
