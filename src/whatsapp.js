@@ -510,6 +510,20 @@ async function startWhatsApp({ manual = false } = {}) {
         const quotedId = inner.extendedTextMessage?.contextInfo?.stanzaId || msg.message.extendedTextMessage?.contextInfo?.stanzaId || null;
 
         // Structured logging for all 3 control groups
+        const callersJid = outreachMaster.getCallersGroupJid?.();
+        if (callersJid && chatJid === callersJid && /^#(unavailable|cantcall)\b/i.test(text.trim())) {
+          if (state.settings.EMERGENCY_STOP !== 'TRUE') {
+            const proposal = await outreachMaster.buildUnavailableProposal({ senderJid });
+            if (proposal && proposal.pendingCount > 0) {
+              await telegram.proposeCallerReassignment(proposal);
+              await sendGroupText(chatJid, `Noted, *${proposal.callerName}*. Sent a reassignment request to admin.`);
+            } else if (proposal) {
+              await sendGroupText(chatJid, `Noted, *${proposal.callerName}* — you have no pending calls left today.`);
+            }
+          }
+          continue;
+        }
+
         const pollCtrlJid = quiz.getPollControlJid?.();
         const outreachCtrlJid = outreachMaster.getOutreachControlJid?.();
         if (chatJid === state.settings.CONTROL_GROUP_JID) {
@@ -613,7 +627,7 @@ async function startWhatsApp({ manual = false } = {}) {
         await outreachMaster.checkKeywordGroupDiscovery({
           sock,
           groupJid: id,
-          sendNotice: (t) => sendGroupText(outreachMaster.getOutreachControlJid(), t),
+          sendNotice: (t) => telegram.sendTopicAlert('outreach', t),
         });
       }
       const binding = state.bindings.find((b) => b.groupJid === id && b.trackJoins);

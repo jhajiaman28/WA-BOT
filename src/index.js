@@ -187,7 +187,7 @@ function setupCrons() {
     if (isPaused('outreach')) return;
     await outreachMaster.sendWeeklyAvailabilityPoll({
       sendPoll: wa.sendPoll,
-      sendNotice: (t) => wa.sendControlMsg(t),
+      sendNotice: (t) => telegram.sendTopicAlert('outreach', t),
     });
   }, { timezone: TZ });
 
@@ -195,15 +195,16 @@ function setupCrons() {
     if (isPaused('outreach')) return;
     await outreachMaster.assignDailyCalls({
       sendGroupMentionText: wa.sendGroupMentionText,
-      sendNotice: (t) => wa.sendControlMsg(t),
+      sendNotice: (t) => telegram.sendTopicAlert('outreach', t),
     });
   }, { timezone: TZ });
 
   cron.schedule('45 21 * * *', async () => {
     if (isPaused('outreach')) return;
     await outreachMaster.syncFormResponsesAndReport({
-      sendNotice: (t) => wa.sendControlMsg(t),
+      sendNotice: (t) => telegram.sendTopicAlert('outreach', t),
       sendReport: true,
+      sendForward: wa.sendDM,
     });
   }, { timezone: TZ });
 

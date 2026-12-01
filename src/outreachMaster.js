@@ -16,7 +16,7 @@ const FORM_ENTRIES = {
 const MASTER_HEADERS = [
   'S. No.', 'Name', 'Phone', 'Primary_Group', 'All_Groups', 'Event / Source',
   'Member_Status', 'Role', 'College / Institute', 'Assigned_Caller', 'Call_Status',
-  'Response', 'Activity_Interest', 'Next_FollowUp_Date', 'Notes & TG_Log',
+  'Response', 'Activity_Interest', 'Next_FollowUp_Date', 'Notes & TG_Log', 'Admin_Review',
 ];
 const TODAY_HEADERS = [
   'Caller', 'S. No.', 'Contact Name', 'Phone', 'Event / Source',
@@ -54,6 +54,18 @@ function parseDateComparable(str = '') {
   const mm = Number(m[2]);
   const yy = m[3].length === 4 ? Number(m[3]) : 2000 + Number(m[3]);
   return yy * 10000 + mm * 100 + dd;
+}
+
+function daysUntilDate(dateStr = '') {
+  const m = String(dateStr || '').trim().match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+  if (!m) return 0;
+  const dd = Number(m[1]);
+  const mm = Number(m[2]) - 1;
+  const yy = m[3].length === 4 ? Number(m[3]) : 2000 + Number(m[3]);
+  const now = getISTNow();
+  const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const targetMidnight = new Date(yy, mm, dd).getTime();
+  return Math.ceil((targetMidnight - todayMidnight) / 86400000);
 }
 
 function isSameCalendarDate(formTimestamp = '', todayStr = formatISTDate()) {
@@ -95,6 +107,91 @@ function getExcludePhoneSet() {
     if (p10) set.add(p10);
   }
   return set;
+}
+
+function getLeaveMap() {
+  try { return JSON.parse(state.settings.OUTREACH_CALLER_LEAVE || '{}'); } catch { return {}; }
+}
+
+async function setCallerLeave({ name, days = 0 }) {
+  const key = String(name || '').trim().toLowerCase();
+  if (!key) return { ok: false, message: 'Caller name required.' };
+  const map = getLeaveMap();
+  if (!days || days <= 0) {
+    delete map[key];
+    await saveSetting('OUTREACH_CALLER_LEAVE', JSON.stringify(map), 'Caller leave map');
+    return { ok: true, message: `Marked ${name} back as available.` };
+  }
+  const until = formatISTDate(new Date(getISTNow().getTime() + days * 86400000));
+  map[key] = until;
+  await saveSetting('OUTREACH_CALLER_LEAVE', JSON.stringify(map), 'Caller leave map');
+  return { ok: true, until, message: `Marked ${name} unavailable until ${until} (${days} day(s)).` };
+}
+
+function getRestrictedKeywords() {
+  const raw = state.settings.OUTREACH_RESTRICTED_EVENTS || 'Medicos';
+  return raw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+}
+
+function callerCanTakeContact(caller, row) {
+  const hay = `${row[3] || ''} ${row[4] || ''} ${row[5] || ''}`.toLowerCase();
+  const allowed = (caller.allowedEvents || []).filter(Boolean);
+  if (allowed.length) {
+    return allowed.some((k) => hay.includes(k));
+  }
+  const restricted = getRestrictedKeywords();
+  return !restricted.some((k) => hay.includes(k));
+}
+
+async function setEventFocus({ mode = 'clear', keyword = '', targetDate = '' }) {
+  const m = String(mode || 'clear').toLowerCase();
+  if (m === 'clear' || m === 'all' || m === 'off') {
+    await saveSetting('OUTREACH_FOCUS_MODE', '', 'sole | priority | empty');
+    await saveSetting('OUTREACH_FOCUS_EVENT', '', 'Event keyword to focus on');
+    await saveSetting('OUTREACH_TARGET_DATE', '', 'Optional target completion date');
+    return 'Cleared outreach event focus. All general events are now eligible.';
+  }
+  if (!['sole', 'priority'].includes(m) || !keyword.trim()) {
+    return 'Usage: /outreach_focus <sole|priority|clear> [event keyword] [target DD/MM/YY]';
+  }
+  await saveSetting('OUTREACH_FOCUS_MODE', m, 'sole | priority | empty');
+  await saveSetting('OUTREACH_FOCUS_EVENT', keyword.trim(), 'Event keyword to focus on');
+  if (targetDate) await saveSetting('OUTREACH_TARGET_DATE', targetDate.trim(), 'Optional target completion date');
+  return `Outreach focus set: ${m.toUpperCase()} -> "${keyword.trim()}"${targetDate ? ` (Target: ${targetDate})` : ''}.`;
+}
+
+async function getEventBreakdown() {
+  const masterId = getOutreachSheetId();
+  const rows = await google.getRows(masterId, 'Master_Outreach!A2:P').catch(() => []);
+  const stats = new Map();
+  let totalPendingReview = 0;
+
+  for (const r of rows) {
+    const row = Array.from({ length: 16 }, (_, i) => (r[i] || '').trim());
+    if (row[6].toLowerCase() === 'exited') continue;
+    const ev = row[5] || '(Blank)';
+    const cur = stats.get(ev) || { total: 0, notCalled: 0, recall: 0, done: 0, pendingReview: 0 };
+    cur.total++;
+    const status = row[10] || 'Not Called';
+    const review = row[15] || '';
+    if (status === 'Not Called') cur.notCalled++;
+    else if (review.includes('🔁')) cur.recall++;
+    else if (review.includes('✅') || review.includes('❌')) cur.done++;
+    else {
+      cur.pendingReview++;
+      totalPendingReview++;
+    }
+    stats.set(ev, cur);
+  }
+
+  return {
+    events: [...stats.entries()].sort((a, b) => b[1].total - a[1].total),
+    totalPendingReview,
+    focusMode: state.settings.OUTREACH_FOCUS_MODE || 'none',
+    focusEvent: state.settings.OUTREACH_FOCUS_EVENT || '',
+    targetDate: state.settings.OUTREACH_TARGET_DATE || '',
+    dailyCap: Number(state.settings.OUTREACH_DAILY_CAP || 5),
+  };
 }
 
 async function loadDirectorySources(force = false) {
@@ -170,8 +267,8 @@ async function syncMasterOutreach({ forceDir = false, sendNotice = null }) {
   const { map: dirMap, skipped } = await loadDirectorySources(forceDir);
 
   const [curRows, exitRows] = await Promise.all([
-    google.getRows(masterId, 'Master_Outreach!A2:O').catch(() => []),
-    google.getRows(masterId, 'Exit_List!A2:Q').catch(() => []),
+    google.getRows(masterId, 'Master_Outreach!A2:P').catch(() => []),
+    google.getRows(masterId, 'Exit_List!A2:R').catch(() => []),
   ]);
 
   const byPhone = new Map();
@@ -179,14 +276,14 @@ async function syncMasterOutreach({ forceDir = false, sendNotice = null }) {
   for (const r of curRows) {
     const p10 = last10(r[2] || '');
     if (!p10 || byPhone.has(p10)) continue;
-    byPhone.set(p10, Array.from({ length: 15 }, (_, i) => (r[i] || '').trim()));
+    byPhone.set(p10, Array.from({ length: 16 }, (_, i) => (r[i] || '').trim()));
     orderedPhones.push(p10);
   }
 
   const exitByPhone = new Map();
   for (const r of exitRows) {
     const p10 = last10(r[2] || '');
-    if (p10) exitByPhone.set(p10, Array.from({ length: 17 }, (_, i) => (r[i] || '').trim()));
+    if (p10) exitByPhone.set(p10, Array.from({ length: 18 }, (_, i) => (r[i] || '').trim()));
   }
 
   let added = 0;
@@ -209,7 +306,7 @@ async function syncMasterOutreach({ forceDir = false, sendNotice = null }) {
 
       if (!byPhone.has(p10)) {
         if (exitByPhone.has(p10)) {
-          const prevExit = exitByPhone.get(p10).slice(0, 15);
+          const prevExit = exitByPhone.get(p10).slice(0, 16);
           prevExit[1] = pickBetterName(prevExit[1], bestName) || bestName;
           prevExit[4] = mergeTags(prevExit[4], tg.groupName);
           prevExit[5] = mergeTags(prevExit[5], eventTag);
@@ -220,7 +317,7 @@ async function syncMasterOutreach({ forceDir = false, sendNotice = null }) {
         } else {
           byPhone.set(p10, [
             '', bestName, `+91${p10}`, tg.groupName, tg.groupName, eventTag, 'Active',
-            '', '', '', 'Not Called', '', '', '', '',
+            '', '', '', 'Not Called', '', '', '', '', '',
           ]);
           orderedPhones.push(p10);
         }
@@ -241,7 +338,7 @@ async function syncMasterOutreach({ forceDir = false, sendNotice = null }) {
     if (excludeSet.has(p10) || byPhone.has(p10) || exitByPhone.has(p10)) continue;
     byPhone.set(p10, [
       '', info.name || '(Pending Name)', `+91${p10}`, 'Directory Only', 'Directory Only', info.source, 'Active',
-      '', '', '', 'Not Called', '', '', '', '',
+      '', '', '', 'Not Called', '', '', '', '', '',
     ]);
     orderedPhones.push(p10);
     added++;
@@ -285,8 +382,8 @@ async function syncMasterOutreach({ forceDir = false, sendNotice = null }) {
 async function cleanExitedMembers({ target = 'all', sendNotice }) {
   const masterId = getOutreachSheetId();
   const [curRows, exitRows] = await Promise.all([
-    google.getRows(masterId, 'Master_Outreach!A2:O').catch(() => []),
-    google.getRows(masterId, 'Exit_List!A2:Q').catch(() => []),
+    google.getRows(masterId, 'Master_Outreach!A2:P').catch(() => []),
+    google.getRows(masterId, 'Exit_List!A2:R').catch(() => []),
   ]);
 
   const q = target.trim().toLowerCase();
@@ -296,7 +393,7 @@ async function cleanExitedMembers({ target = 'all', sendNotice }) {
   const dateStr = formatISTDate();
 
   for (const r of curRows) {
-    const row = Array.from({ length: 15 }, (_, i) => (r[i] || '').trim());
+    const row = Array.from({ length: 16 }, (_, i) => (r[i] || '').trim());
     const isExited = row[6].toLowerCase() === 'exited';
     const matchTarget = isAll ? isExited : (isExited && (row[1].toLowerCase().includes(q) || row[2].includes(q)));
 
@@ -352,34 +449,47 @@ async function handleAvailabilityVote({ voterJid, pushName, selectedOptions }) {
   await saveSetting('OUTREACH_AVAIL_VOTES', JSON.stringify(votes), 'JSON map of caller JID to voted days');
 }
 
-function getAvailableCallersToday(rosterRows) {
+function parseRosterWithStatus(rosterRows) {
   const todayName = DAYS_OF_WEEK[getISTNow().getDay()];
+  const todayNum = parseDateComparable(formatISTDate());
   let votes = {};
   try { votes = JSON.parse(state.settings.OUTREACH_AVAIL_VOTES || '{}'); } catch {}
-
-  const activeRoster = rosterRows
-    .filter((r) => (r[0] || '').trim() && String(r[2] || '').trim().toLowerCase() === 'yes')
-    .map((r) => ({
-      name: (r[0] || '').trim(),
-      phone10: last10(r[1] || ''),
-      cap: Number(r[3]) || Number(state.settings.OUTREACH_DAILY_CAP || 5),
-    }));
+  const leaveMap = getLeaveMap();
 
   const voteEntries = Object.entries(votes).filter(([, val]) => Array.isArray(val?.days) && val.days.length > 0);
-  if (!voteEntries.length) return activeRoster;
+  const hasPollVotes = voteEntries.length > 0;
 
-  return activeRoster.filter((c) => {
-    const v = votes[c.phone10] || voteEntries.find(([, val]) => (val.name || '').toLowerCase() === c.name.toLowerCase())?.[1];
-    return v && Array.isArray(v.days) && v.days.includes(todayName);
-  });
+  return rosterRows
+    .filter((r) => (r[0] || '').trim() && String(r[2] || '').trim().toLowerCase() === 'yes')
+    .map((r) => {
+      const name = (r[0] || '').trim();
+      const phone10 = last10(r[1] || '');
+      const cap = Number(r[3]) || Number(state.settings.OUTREACH_DAILY_CAP || 5);
+      const allowedEvents = String(r[5] || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+      const leaveUntil = (r[6] || '').trim() || leaveMap[name.toLowerCase()] || '';
+      const leaveNum = parseDateComparable(leaveUntil);
+      const onLeave = Boolean(leaveNum && todayNum && leaveNum >= todayNum);
+      const leaveDaysLeft = onLeave ? Math.max(1, daysUntilDate(leaveUntil)) : 0;
+
+      const vote = votes[phone10] || voteEntries.find(([, val]) => (val.name || '').toLowerCase() === name.toLowerCase())?.[1];
+      const votedToday = Boolean(vote && Array.isArray(vote.days) && vote.days.includes(todayName));
+      // Explicit poll vote overrides leave; otherwise leave skips caller
+      const availableToday = votedToday ? true : (onLeave ? false : (!hasPollVotes));
+
+      return { name, phone10, cap, allowedEvents, onLeave, leaveUntil, leaveDaysLeft, votedToday, availableToday };
+    });
+}
+
+function getAvailableCallersToday(rosterRows) {
+  return parseRosterWithStatus(rosterRows).filter((c) => c.availableToday);
 }
 
 async function assignDailyCalls({ sendGroupMentionText, sendNotice }) {
   const masterId = getOutreachSheetId();
   const dashId = getDashboardSheetId();
-  const [masterRows, rosterRows] = await Promise.all([
-    google.getRows(masterId, 'Master_Outreach!A2:O').catch(() => []),
-    google.getRows(masterId, 'Callers_Roster!A2:E').catch(() => []),
+  const [masterRowsRaw, rosterRows] = await Promise.all([
+    google.getRows(masterId, 'Master_Outreach!A2:P').catch(() => []),
+    google.getRows(masterId, 'Callers_Roster!A2:G').catch(() => []),
   ]);
 
   if (!rosterRows.length) {
@@ -395,28 +505,50 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice }) {
 
   const todayStr = formatISTDate();
   const todayNum = parseDateComparable(todayStr);
+  const focusMode = (state.settings.OUTREACH_FOCUS_MODE || '').toLowerCase();
+  const focusRaw = (state.settings.OUTREACH_FOCUS_EVENT || '').toLowerCase();
+  const focusKeywords = focusRaw.split(',').map((s) => s.trim()).filter(Boolean);
+
+  const masterRows = masterRowsRaw.map((row) => Array.from({ length: 16 }, (_, idx) => (row[idx] || '').trim()));
   const eligible = [];
+
   for (let i = 0; i < masterRows.length; i++) {
-    const r = Array.from({ length: 15 }, (_, idx) => (masterRows[i][idx] || '').trim());
+    const r = masterRows[i];
     if (r[6].toLowerCase() === 'exited' || !last10(r[2])) continue;
+
     const status = r[10] || 'Not Called';
+    const review = r[15] || '';
+    // Hard blocks from Admin_Review
+    if (review.includes('✅') || review.includes('❌') || review.includes('❓')) continue;
+
     const nextNum = parseDateComparable(r[13] || '');
-    const isDueFollowUp = (status === 'Callback Scheduled' || status === 'Not Answered') && (nextNum === null || nextNum <= todayNum);
+    const isAdminRecall = review.includes('🔁') && (nextNum === null || nextNum <= todayNum);
     const isNew = status === 'Not Called';
-    if (isNew || isDueFollowUp) eligible.push({ rowIndex: i, row: r });
+    if (!isNew && !isAdminRecall) continue;
+
+    const hay = `${r[3]} ${r[4]} ${r[5]}`.toLowerCase();
+    const matchesFocus = Boolean(focusKeywords.length && focusKeywords.some((k) => hay.includes(k)));
+    if (focusMode === 'sole' && focusKeywords.length && !matchesFocus) continue;
+
+    eligible.push({ rowIndex: i, row: r, priority: matchesFocus ? 0 : (isAdminRecall ? 1 : 2) });
   }
 
   if (!eligible.length) {
-    if (sendNotice) await sendNotice('No eligible contacts (Not Called or due follow-ups) left in Master_Outreach.');
+    if (sendNotice) await sendNotice(`No eligible contacts found${focusMode === 'sole' ? ` for focus "${focusRaw}"` : ''}.`);
     return;
   }
+
+  eligible.sort((a, b) => a.priority - b.priority);
 
   const assignedByCaller = new Map(availableCallers.map((c) => [c.name, []]));
   const remainingQueue = [];
 
+  // Same-caller continuity for recalls
   for (const item of eligible) {
     const prevCaller = item.row[9];
-    const match = availableCallers.find((c) => c.name.toLowerCase() === prevCaller.toLowerCase());
+    const match = prevCaller
+      ? availableCallers.find((c) => c.name.toLowerCase() === prevCaller.toLowerCase() && callerCanTakeContact(c, item.row))
+      : null;
     if (match && assignedByCaller.get(match.name).length < match.cap) {
       assignedByCaller.get(match.name).push(item);
     } else {
@@ -431,7 +563,7 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice }) {
       const c = availableCallers[ptr % availableCallers.length];
       ptr++;
       attempts++;
-      if (assignedByCaller.get(c.name).length < c.cap) {
+      if (assignedByCaller.get(c.name).length < c.cap && callerCanTakeContact(c, item.row)) {
         item.row[9] = c.name;
         assignedByCaller.get(c.name).push(item);
         break;
@@ -469,10 +601,13 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice }) {
       mentions
     );
   }
-  if (sendNotice) await sendNotice(`Assigned ${todaysCallsRows.length} calls across ${summaryParts.length} caller(s).`);
+  if (sendNotice) {
+    const focusNote = focusRaw ? ` [Focus: ${focusMode.toUpperCase()} "${focusRaw}"]` : '';
+    await sendNotice(`Assigned ${todaysCallsRows.length} calls across ${summaryParts.length} caller(s).${focusNote}`);
+  }
 }
 
-async function handleCallerUnavailable({ senderJid, sendGroupMentionText, sendNotice }) {
+async function buildUnavailableProposal({ senderJid }) {
   let resolved = senderJid;
   if (String(senderJid || '').includes('@lid')) {
     const mapped = db.getPhoneByLid(senderJid);
@@ -482,18 +617,35 @@ async function handleCallerUnavailable({ senderJid, sendGroupMentionText, sendNo
   const masterId = getOutreachSheetId();
   const dashId = getDashboardSheetId();
   const [rosterRows, todaysRows] = await Promise.all([
-    google.getRows(masterId, 'Callers_Roster!A2:E').catch(() => []),
+    google.getRows(masterId, 'Callers_Roster!A2:G').catch(() => []),
     google.getRows(dashId, "Today's Calls!A2:H").catch(() => []),
   ]);
 
-  const caller = rosterRows.find((r) => last10(r[1] || '') === p10);
-  if (!caller) return false;
-  const callerName = (caller[0] || '').trim();
+  const parsed = parseRosterWithStatus(rosterRows);
+  const caller = parsed.find((c) => c.phone10 === p10);
+  if (!caller) return null;
+
+  const pendingCount = todaysRows.filter(
+    (r) => (r[0] || '').trim().toLowerCase() === caller.name.toLowerCase() && (r[7] || '').includes('Pending')
+  ).length;
+  const available = parsed.filter((c) => c.availableToday && c.name.toLowerCase() !== caller.name.toLowerCase());
+  const onLeave = parsed.filter((c) => c.onLeave && c.name.toLowerCase() !== caller.name.toLowerCase());
+
+  return { callerName: caller.name, pendingCount, available, onLeave };
+}
+
+async function executeReassignment({ callerName, sendGroupMentionText, sendNotice }) {
+  const masterId = getOutreachSheetId();
+  const dashId = getDashboardSheetId();
+  const [rosterRows, todaysRows] = await Promise.all([
+    google.getRows(masterId, 'Callers_Roster!A2:G').catch(() => []),
+    google.getRows(dashId, "Today's Calls!A2:H").catch(() => []),
+  ]);
 
   const available = getAvailableCallersToday(rosterRows).filter((c) => c.name.toLowerCase() !== callerName.toLowerCase());
   if (!available.length) {
-    if (sendNotice) await sendNotice(`${callerName} marked unavailable, but no other callers are available today.`);
-    return true;
+    if (sendNotice) await sendNotice(`No other callers are available today to take ${callerName}'s pending calls.`);
+    return 0;
   }
 
   const newlyAssigned = new Map();
@@ -525,19 +677,21 @@ async function handleCallerUnavailable({ senderJid, sendGroupMentionText, sendNo
     if (callersJid && sendGroupMentionText) {
       await sendGroupMentionText(callersJid, `🔄 *${callerName}* is unavailable today. Reassigned *${idx}* pending call(s) to: ${tags.join(', ')}`, mentions);
     }
+    if (sendNotice) await sendNotice(`Reassigned ${idx} pending call(s) from ${callerName} to: ${[...newlyAssigned.keys()].join(', ')}.`);
   }
-  return true;
+  return idx;
 }
 
-async function syncFormResponsesAndReport({ sendNotice, sendReport = false }) {
+async function syncFormResponsesAndReport({ sendNotice, sendReport = false, sendForward = null }) {
   const masterId = getOutreachSheetId();
   const dashId = getDashboardSheetId();
-  const [formRows, masterRows, todaysRows] = await Promise.all([
-    google.getRows(masterId, 'Form Responses 1!A2:I').catch(() => []),
-    google.getRows(masterId, 'Master_Outreach!A2:O').catch(() => []),
+  const [formRows, masterRowsRaw, todaysRows] = await Promise.all([
+    google.getRows(masterId, 'Form Responses 1!A2:J').catch(() => []),
+    google.getRows(masterId, 'Master_Outreach!A2:P').catch(() => []),
     google.getRows(dashId, "Today's Calls!A2:H").catch(() => []),
   ]);
 
+  const masterRows = masterRowsRaw.map((row) => Array.from({ length: 16 }, (_, idx) => (row[idx] || '').trim()));
   const todayStr = formatISTDate();
   const latestMap = new Map();
   const todayLoggedPhones = new Set();
@@ -548,9 +702,11 @@ async function syncFormResponsesAndReport({ sendNotice, sendReport = false }) {
     if (!p10) continue;
     const key = `${p10}:${(f[1] || '').trim().toLowerCase()}`;
     dupCounts.set(key, (dupCounts.get(key) || 0) + 1);
-    if (isSameCalendarDate(f[0], todayStr)) todayLoggedPhones.add(p10);
+    const callDate = (f[9] || '').trim() || String(f[0] || '').trim().split(/\s+/)[0] || todayStr;
+    if (isSameCalendarDate(f[0], todayStr) || isSameCalendarDate(f[9], todayStr)) todayLoggedPhones.add(p10);
     latestMap.set(p10, {
       timestamp: (f[0] || '').trim(),
+      callDate,
       caller: (f[1] || '').trim(),
       name: (f[2] || '').trim(),
       phone: p10,
@@ -563,18 +719,35 @@ async function syncFormResponsesAndReport({ sendNotice, sendReport = false }) {
   }
 
   let updated = 0;
+  const nameUpdates = [];
+  const eventMismatches = [];
+
   for (const r of masterRows) {
     const p10 = last10(r[2] || '');
     const sub = latestMap.get(p10);
     if (!sub) continue;
+
+    if (sub.name && r[1] && sub.name.toLowerCase() !== r[1].toLowerCase() && sub.name !== '(Pending Name)') {
+      nameUpdates.push(`${r[1]} -> ${sub.name} (${r[2]})`);
+      r[1] = sub.name;
+    }
+    if (sub.event && r[5] && sub.event.toLowerCase() !== r[5].toLowerCase()) {
+      eventMismatches.push(`${r[1]} (${r[2]}): Sheet="${r[5]}" vs Form="${sub.event}"`);
+    }
+
     if (sub.caller) r[9] = sub.caller;
     if (sub.status) r[10] = sub.status;
     if (sub.response) r[11] = sub.response;
     if (sub.interest) r[12] = sub.interest;
-    if (sub.notes) r[14] = sub.notes;
-    if (!r[13]) {
-      const nextD = new Date(getISTNow().getTime() + 15 * 86400000);
-      r[13] = formatISTDate(nextD);
+
+    // Preserve concise multi-call history without duplicates
+    const histEntry = `[${sub.callDate}] ${sub.status || 'Called'}${sub.response ? ` (${sub.response})` : ''}${sub.notes ? `: ${sub.notes}` : ''}`;
+    if (!r[14].includes(histEntry)) {
+      r[14] = r[14] ? `${r[14]} | ${histEntry}` : histEntry;
+    }
+    // Clear Admin_Review only if it was a queued recall (🔁) that just got called today
+    if (todayLoggedPhones.has(p10) && r[15].includes('🔁')) {
+      r[15] = '';
     }
     updated++;
   }
@@ -595,21 +768,48 @@ async function syncFormResponsesAndReport({ sendNotice, sendReport = false }) {
     await google.rewriteTab(dashId, "Today's Calls", TODAY_HEADERS, todaysRows);
   }
 
+  const pendingAdminReview = masterRows.filter(
+    (r) => r[6].toLowerCase() !== 'exited' && r[10] && r[10] !== 'Not Called' && !r[15]
+  ).length;
+
   if (sendReport && sendNotice) {
     const stats = new Map();
+    let totalDone = 0;
+    let totalAssigned = 0;
     for (const t of todaysRows) {
       const c = (t[0] || '').trim();
       if (!c) continue;
       const cur = stats.get(c) || { total: 0, done: 0 };
       cur.total++;
-      if ((t[7] || '').includes('Done')) cur.done++;
+      totalAssigned++;
+      if ((t[7] || '').includes('Done')) {
+        cur.done++;
+        totalDone++;
+      }
       stats.set(c, cur);
     }
     const lines = [...stats.entries()].map(([c, s]) => `• ${c}: ${s.done}/${s.total} ${s.done === s.total ? '✅' : '⚠️'}`);
     const anomalies = [...dupCounts.values()].filter((v) => v >= 3).length;
-    await sendNotice(
-      `Daily Call Accountability Report (${todayStr})\n${lines.length ? lines.join('\n') : 'No calls assigned today.'}${anomalies ? `\n\n${anomalies} item(s) pending review (3+ submissions).` : ''}`
-    );
+
+    const cleanReport = [
+      `Daily Call Accountability Report (${todayStr})`,
+      lines.length ? lines.join('\n') : 'No calls assigned today.',
+      `\nTotal: ${totalDone}/${totalAssigned} completed`,
+    ].join('\n');
+
+    const adminExtras = [
+      `\nPending your review in Master_Outreach: ${pendingAdminReview}`,
+      anomalies ? `• ${anomalies} contact(s) with 3+ form submissions` : '',
+      nameUpdates.length ? `• Name updated by caller (${nameUpdates.length}): ${nameUpdates.slice(0, 5).join('; ')}` : '',
+      eventMismatches.length ? `• Event mismatch flagged (${eventMismatches.length}): ${eventMismatches.slice(0, 5).join('; ')}` : '',
+    ].filter(Boolean).join('\n');
+
+    await sendNotice(`${cleanReport}${adminExtras}`);
+
+    const fwdJid = (state.settings.OUTREACH_REPORT_FORWARD_JID || '').trim();
+    if (fwdJid && sendForward && totalAssigned > 0) {
+      await sendForward(fwdJid, cleanReport).catch(() => {});
+    }
   }
 }
 
@@ -628,16 +828,122 @@ async function checkKeywordGroupDiscovery({ sock, groupJid, sendNotice }) {
   }
 }
 
+
+function escPdf(str = '') {
+  return String(str || '')
+    .replace(/[^\x20-\x7E]/g, ' ')
+    .replace(/\\/g, '\\\\')
+    .replace(/\(/g, '\\(')
+    .replace(/\)/g, '\\)');
+}
+
+function buildMultiPagePdf(title, subtitle, lines) {
+  const linesPerPage = 42;
+  const pages = [];
+  for (let i = 0; i < Math.max(1, lines.length); i += linesPerPage) {
+    pages.push(lines.slice(i, i + linesPerPage));
+  }
+
+  const objects = [
+    '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+    '', // placeholder for /Pages
+    '3 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Courier >> endobj',
+    '4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >> endobj',
+  ];
+  const pageIds = [];
+
+  pages.forEach((chunk, pIdx) => {
+    const streamOps = [
+      `BT /F2 13 Tf 36 760 Td (${escPdf(title)}) Tj ET`,
+      `BT /F1 8 Tf 36 745 Td (${escPdf(subtitle)} | Page ${pIdx + 1}/${pages.length}) Tj ET`,
+      `BT /F1 8 Tf 36 730 Td (${escPdf('No. | Name                 | Phone         | Event                | Status / Notes')}) Tj ET`,
+      `BT /F1 8 Tf 36 720 Td (${escPdf('-'.repeat(98))}) Tj ET`,
+    ];
+    let y = 706;
+    for (const line of chunk) {
+      streamOps.push(`BT /F1 7.5 Tf 36 ${y} Td (${escPdf(line)}) Tj ET`);
+      y -= 15;
+    }
+    const streamBody = streamOps.join('\n');
+    const contentId = objects.length + 1;
+    objects.push(`${contentId} 0 obj << /Length ${Buffer.byteLength(streamBody, 'utf8')} >> stream\n${streamBody}\nendstream endobj`);
+    const pageId = objects.length + 1;
+    objects.push(`${pageId} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${contentId} 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >> endobj`);
+    pageIds.push(`${pageId} 0 R`);
+  });
+
+  objects[1] = `2 0 obj << /Type /Pages /Kids [${pageIds.join(' ')}] /Count ${pageIds.length} >> endobj`;
+
+  let pdf = '%PDF-1.4\n';
+  const offsets = [0];
+  for (const obj of objects) {
+    offsets.push(Buffer.byteLength(pdf, 'utf8'));
+    pdf += obj + '\n';
+  }
+  const xrefPos = Buffer.byteLength(pdf, 'utf8');
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i <= objects.length; i++) {
+    pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+  }
+  pdf += `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
+  return Buffer.from(pdf, 'utf8');
+}
+
+async function generateOutreachExportPdf({ filter = 'interested', eventQuery = '' }) {
+  const masterId = getOutreachSheetId();
+  const rowsRaw = await google.getRows(masterId, 'Master_Outreach!A2:P').catch(() => []);
+  const f = String(filter || 'interested').toLowerCase();
+  const eq = String(eventQuery || '').trim().toLowerCase();
+
+  const filterMap = {
+    interested: { label: 'Interested', match: (r) => (r[15] || '').includes('✅') },
+    not_interested: { label: 'Not Interested', match: (r) => (r[15] || '').includes('❌') },
+    recall: { label: 'Recall', match: (r) => (r[15] || '').includes('🔁') },
+    unclear: { label: 'Unclear / Needs Check', match: (r) => (r[15] || '').includes('❓') },
+    all: { label: 'All Contacts', match: () => true },
+  };
+  const cfg = filterMap[f] || filterMap.interested;
+
+  const matched = [];
+  for (const row of rowsRaw) {
+    const r = Array.from({ length: 16 }, (_, i) => (row[i] || '').trim());
+    if (r[6].toLowerCase() === 'exited' || !last10(r[2])) continue;
+    if (!cfg.match(r)) continue;
+    if (eq && !`${r[3]} ${r[4]} ${r[5]}`.toLowerCase().includes(eq)) continue;
+    matched.push(r);
+  }
+
+  const lines = matched.map((r, idx) => {
+    const no = String(idx + 1).padEnd(3, ' ');
+    const name = (r[1] || '').slice(0, 20).padEnd(20, ' ');
+    const phone = (r[2] || '').slice(0, 13).padEnd(13, ' ');
+    const ev = (r[5] || '').slice(0, 20).padEnd(20, ' ');
+    const detail = [r[10], r[11], r[12], r[14]].filter(Boolean).join(' - ').slice(0, 34);
+    return `${no} | ${name} | ${phone} | ${ev} | ${detail}`;
+  });
+
+  if (!lines.length) lines.push('No matching contacts found for this filter.');
+  const title = `VSC x Climate Within - Outreach Export (${cfg.label})`;
+  const subtitle = `Date: ${formatISTDate()} | Filter: ${eq || 'All Events'} | Total: ${matched.length}`;
+  const buffer = buildMultiPagePdf(title, subtitle, lines);
+  const safeSlug = `${f}${eq ? '_' + eq.replace(/[^a-z0-9]+/g, '_') : ''}`;
+  return { buffer, filename: `outreach_${safeSlug}.pdf`, count: matched.length, label: cfg.label };
+}
+
 module.exports = {
   getOutreachControlJid,
   getCallersGroupJid,
+  getEventBreakdown,
+  setEventFocus,
+  setCallerLeave,
   syncMasterOutreach,
   cleanExitedMembers,
   sendWeeklyAvailabilityPoll,
   handleAvailabilityVote,
   assignDailyCalls,
-  handleCallerUnavailable,
+  buildUnavailableProposal,
+  executeReassignment,
   syncFormResponsesAndReport,
   checkKeywordGroupDiscovery,
+  generateOutreachExportPdf,
 };
-

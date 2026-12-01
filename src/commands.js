@@ -7,59 +7,23 @@ const groupBroadcast = require('./groupBroadcast');
 const memberTracker = require('./memberTracker');
 const quiz = require('./quiz');
 const outreachMaster = require('./outreachMaster');
-const dailyPosts = require('./categories/dailyPosts');
-const { generateTauntOption, handleAIConversation } = require('./ai');
 
-const OUTREACH_HELP_TEXT = `*OUTREACH BOT COMMANDS*
+const HELP_TEXT = `*WA-BOT WHATSAPP COMMANDS*
+_(Admin & Outreach controls are on Telegram: /help)_
 
-*Setup & Groups*
-• \`#set_outreach_control\` — Set this group as Outreach Control
-• \`#set_callers_group\` — Set Callers Team group
-• \`#track_members <group> [sheetURL]\` / \`#untrack_members <group>\`
-• \`#track_notify <group> <on|off>\` — Toggle entry/exit alerts
-
-*Sync, Assignment & Exits*
-• \`#outreach_sync\` — Sync tracked groups + Directory_Sources to Master
-• \`#outreach_poll\` — Post Weekly Availability Poll in Callers group
-• \`#outreach_assign\` — Assign Today's Calls & tag callers
-• \`#outreach_clean_exits [all|name]\` — Move Exited rows to Exit_List
-• \`#outreach_cap <n>\` — Set daily call cap per caller
-• \`#outreach_event <name|clear>\` — Set 6-day active event tag
-• \`#outreach_report\` — Sync Form responses & view daily report
-
-*System*
-• \`#status\` / \`#sync\` / \`#cancel\` / \`#kill\` / \`#wake\``;
-
-const HELP_TEXT = `*BOT COMMANDS*
-
-*Polls, Posts & Reports*
-• \`#gita [test] [DD/MM/YY] [Session]\` — Gita attendance poll
-• \`#daily / #weekly [test] [DD/MM/YY]\` — Attendance report
-• \`#study / #vidya [test] [DD/MM/YY]\` — Study Tracker / Vidya poll
-• \`#sync_votes\` — Re-check & fix sheet votes
-
-*DMs, Reminders & Saved Messages*
-• \`#dm_group <keyword>\` — Fetch group members & DM with exclusions
-• \`#track_members <group> [sheetURL]\` / \`#untrack_members <group>\`
-• \`#track_notify <group> <on|off>\` — Toggle entry/exit alerts
-• \`#reminders\` — Run inactive-member reminder check now
-• \`#dnd add|remove <Name>\` — Toggle No-DM flag
-• \`#save_msg <name>\` + text — Save message (keeps old versions)
-• \`#msgs\` / \`#del_msg <name> [old]\` — View or delete saved msgs
-
-*Scheduling & Pause*
+*DMs, Scheduling & Saved Messages*
 • \`#schedule <DD/MM/YY HH:MM | HH:MM daily> | <here|key> | <msg|@name|#cmd>\`
-• \`#schedules / #unschedule <id>\` — List or cancel schedules
-• \`#pause_polls / #resume_polls [key]\` — Pause all or specific
+• \`#schedules\` / \`#unschedule <id>\` — List or cancel schedules
+• \`#dm_group <keyword>\` — Fetch group members & DM with exclusions
+• \`#save_msg <name>\` + text / \`#msgs\` / \`#del_msg <name> [old]\`
 
-*Groups, Members & System*
-• \`#find [keyword|all]\` / \`#bind <#> <bindKey>\` — Link groups
-• \`#register\` — Bulk add members (phone + name/line)
-• \`#admin add <phone> [FULL|LIMITED] [cats]\` / \`remove <phone>\`
-• \`#status\` / \`#sync\` / \`#help\` — Health, reload & help
-• \`#listen [15m|5|forever]\` / \`#stop\` — Chat listener
-• \`#cancel\` — Cancel active DM/job or pending prompt
-• \`#kill\` / \`#wake\` — Full Emergency Stop / Resume bot`;
+*Members, Tracking & System*
+• \`#register [groupKey]\` — Bulk add members (phone + name/line)
+• \`#dnd add|remove <Name>\` — Toggle No-DM flag
+• \`#track_members <group> [sheetURL]\` / \`#untrack_members\` / \`#track_notify\`
+• \`#bind <#> <bindKey>\` / \`#set_callers_group\` / \`#set_poll_control\`
+• \`#listen [15m|5|forever]\` / \`#stop\`
+• \`#status\` / \`#cancel\` / \`#kill\` / \`#wake\``;
 
 let lastGroupSearch = [];
 
@@ -293,14 +257,6 @@ async function processIncomingMessage({ sock, chatJid, senderJid, text, quotedId
   }
 
   const trimmedLower = text.trim().toLowerCase();
-  if (trimmedLower.startsWith('#set_outreach_control') && isFullAuthority(senderJid)) {
-    const argJid = text.trim().split(/\s+/)[1]?.replace(/[.,;]+$/, '') || '';
-    const targetJid = argJid ? (argJid.includes('@') ? argJid : `${argJid}@g.us`) : chatJid;
-    await saveSetting('OUTREACH_CONTROL_JID', targetJid, 'Dedicated Outreach Control Group JID');
-    const sent = await sock.sendMessage(chatJid, { text: `✅ Outreach Control Group set to \`${targetJid}\`.` });
-    if (sent?.key?.id) state.sentMsgIds.add(sent.key.id);
-    return;
-  }
   if (trimmedLower.startsWith('#set_callers_group') && isFullAuthority(senderJid)) {
     const argJid = text.trim().split(/\s+/)[1]?.replace(/[.,;]+$/, '') || '';
     const targetJid = argJid ? (argJid.includes('@') ? argJid : `${argJid}@g.us`) : chatJid;
@@ -316,10 +272,6 @@ async function processIncomingMessage({ sock, chatJid, senderJid, text, quotedId
     try { const q = require('./quiz'); if (q.setPollControlJid) await q.setPollControlJid(targetJid); } catch {}
     const sent = await sock.sendMessage(chatJid, { text: `✅ Poll Control Group set to \`${targetJid}\`.` });
     if (sent?.key?.id) state.sentMsgIds.add(sent.key.id);
-    return;
-  }
-  if (isCallersGroup && text.trim().toLowerCase() === '#unavailable') {
-    await outreachMaster.handleCallerUnavailable({ senderJid, sendGroupMentionText, sendNotice: (t) => sock.sendMessage(outreachMaster.getOutreachControlJid(), { text: t }) });
     return;
   }
 
@@ -349,11 +301,6 @@ async function processIncomingMessage({ sock, chatJid, senderJid, text, quotedId
   const fullAuth = isFullAuthority(senderJid);
 
   if (cmd === '#help') {
-    if (isOutreachControl) {
-      const sent = await sock.sendMessage(chatJid, { text: OUTREACH_HELP_TEXT });
-      if (sent?.key?.id) state.sentMsgIds.add(sent.key.id);
-      return;
-    }
     return sendControlMsg(HELP_TEXT);
   }
 
@@ -390,36 +337,9 @@ async function processIncomingMessage({ sock, chatJid, senderJid, text, quotedId
     return sendControlMsg(`⏹️ Cancelled active job/prompts (cleared ${cleared} pending prompt(s)).`);
   }
 
-  if (cmd === '#sync') {
-    await loadMasterState();
-    await quiz.initQuizModule?.().catch(console.error);
-    return sendControlMsg('✅ Reloaded Master Sheet data.');
-  }
 
-  if (cmd === '#sync_votes') {
-    await gita.syncCachedVotes(sendControlMsg);
-    return;
-  }
 
-  if (cmd === '#pause_polls' && fullAuth) {
-    const key = args[0];
-    if (key) {
-      await saveSetting(`PAUSED_${key}`, 'TRUE', `Pause schedule for ${key}`);
-      return sendControlMsg(`⏸️ Paused schedule for *${key}*.`);
-    }
-    await saveSetting('SCHEDULE_PAUSED', 'TRUE');
-    return sendControlMsg('⏸️ All scheduled jobs paused. Background vote tracking remains active.');
-  }
 
-  if (cmd === '#resume_polls' && fullAuth) {
-    const key = args[0];
-    if (key) {
-      await saveSetting(`PAUSED_${key}`, 'FALSE', `Pause schedule for ${key}`);
-      return sendControlMsg(`▶️ Resumed schedule for *${key}*.`);
-    }
-    await saveSetting('SCHEDULE_PAUSED', 'FALSE');
-    return sendControlMsg('▶️ All scheduled jobs resumed.');
-  }
 
   if (cmd === '#listen' && fullAuth) {
     return startListener(chatJid, args[0] || '', sendControlMsg);
@@ -429,22 +349,6 @@ async function processIncomingMessage({ sock, chatJid, senderJid, text, quotedId
     return stopListener(args[0] === 'all' ? null : chatJid, 'manual #stop command', sendControlMsg);
   }
 
-  if (cmd === '#find' && fullAuth) {
-    const query = args.join(' ').toLowerCase();
-    await sendControlMsg('🔍 Searching groups...');
-    const rawGroups = await Promise.race([
-      sock.groupFetchAllParticipating(),
-      new Promise((_, rej) => setTimeout(() => rej(new Error('WhatsApp group fetch timed out')), 15000)),
-    ]);
-    const allGroups = Object.values(rawGroups);
-    lastGroupSearch = (!query || query === 'all')
-      ? allGroups
-      : allGroups.filter((g) => (g.subject || '').toLowerCase().includes(query));
-
-    if (!lastGroupSearch.length) return sendControlMsg('No matching groups found.');
-    const lines = lastGroupSearch.slice(0, 25).map((g, i) => `${i + 1}. *${g.subject}* (\`${g.id}\`)`);
-    return sendControlMsg(`*Groups Found:*\n${lines.join('\n')}\n\nUse \`#bind <#> <bindKey>\` to link.`);
-  }
 
   if (cmd === '#bind' && fullAuth) {
     const idx = parseInt(args[0], 10) - 1;
@@ -461,35 +365,6 @@ async function processIncomingMessage({ sock, chatJid, senderJid, text, quotedId
     return sendControlMsg(`✅ Bound *${target.subject}* to \`${bindKey}\`.`);
   }
 
-  if (cmd === '#admin' && fullAuth) {
-    const sub = (args[0] || '').toLowerCase();
-    let phone = normalizePhone(args[1] || '');
-    if (phone.length === 10) phone = '91' + phone;
-    if (sub === 'add' && phone) {
-      const role = (args[2] || 'LIMITED').toUpperCase();
-      const cats = args.slice(3).join('');
-      const rows = await google.getRows(MASTER_SHEET_ID, 'Admin_Permissions!A2:E');
-      const idx = rows.findIndex((r) => normalizePhone(r[0]) === phone);
-      if (idx >= 0) {
-        await google.updateRange(MASTER_SHEET_ID, `Admin_Permissions!A${idx + 2}:E${idx + 2}`, [[phone, phone, role, 'CONTROL', cats]]);
-      } else {
-        await google.appendRow(MASTER_SHEET_ID, 'Admin_Permissions', [phone, phone, role, 'CONTROL', cats]);
-      }
-      await loadMasterState();
-    await quiz.initQuizModule?.().catch(console.error);
-      return sendControlMsg(`✅ Saved +${phone} as *${role}*${cats ? ` (${cats})` : ''}.`);
-    }
-    if (sub === 'remove' && phone) {
-      const rows = await google.getRows(MASTER_SHEET_ID, 'Admin_Permissions!A2:E');
-      const idx = rows.findIndex((r) => normalizePhone(r[0]) === phone);
-      if (idx >= 0) {
-        await google.updateRange(MASTER_SHEET_ID, `Admin_Permissions!A${idx + 2}:E${idx + 2}`, [['', '', '', '', '']]);
-        await loadMasterState();
-    await quiz.initQuizModule?.().catch(console.error);
-      }
-      return sendControlMsg(`🗑️ Removed +${phone}.`);
-    }
-  }
 
   if (cmd === '#register' && fullAuth) {
     const lines = text.trim().split(/\r?\n/).slice(1).map((l) => l.trim()).filter(Boolean);
@@ -514,67 +389,8 @@ async function processIncomingMessage({ sock, chatJid, senderJid, text, quotedId
     return;
   }
 
-  if ((cmd === '#daily' || cmd === '#weekly') && isAuthorized(senderJid, channel, 'gita_attendance')) {
-    const binding = state.bindings.find((b) => b.bindKey === 'gita_attendance');
-    if (!binding) return sendControlMsg('⚠️ `gita_attendance` binding missing.');
-    const isTest = args[0]?.toLowerCase() === 'test';
-    const dateArg = (isTest ? args[1] : args[0]) || '';
-    const targetDate = /^\d{2}\/\d{2}\/\d{2}$/.test(dateArg) ? dateArg : undefined;
-    const destJid = isTest ? chatJid : binding.groupJid;
-    if (!destJid) return sendControlMsg('⚠️ Group not bound yet.');
 
-    const res = cmd === '#daily'
-      ? await gita.buildDailyReport(binding, targetDate)
-      : await gita.buildWeeklyReport(binding, targetDate);
-    if (res.error) return sendControlMsg(`⚠️ ${res.error}`);
-    const sent = await sock.sendMessage(destJid, { text: res.text });
-    if (sent?.key?.id) state.sentMsgIds.add(sent.key.id);
-    if (!isTest) await sendControlMsg(`✅ Sent ${cmd.slice(1)} report to *${binding.groupName || destJid}*.`);
-    return;
-  }
 
-  if (cmd === '#study' && isAuthorized(senderJid, channel, 'study_tracker')) {
-    const bindings = state.bindings.filter((b) => (b.bindKey === 'study_tracker' || b.category === 'study_tracker') && b.groupJid);
-    const isTest = args[0]?.toLowerCase() === 'test';
-    const dateArg = (isTest ? args[1] : args[0]) || '';
-    const targetDate = /^\d{2}\/\d{2}\/\d{2}$/.test(dateArg) ? dateArg : undefined;
-    const textBody = dailyPosts.buildStudyTrackerText(targetDate);
-    if (isTest) {
-      const sent = await sock.sendMessage(chatJid, { text: textBody });
-      if (sent?.key?.id) state.sentMsgIds.add(sent.key.id);
-      return;
-    }
-    if (!bindings.length) return sendControlMsg('⚠️ `study_tracker` is not bound to any group yet. Use `#find` and `#bind`.');
-    for (const b of bindings) {
-      enqueuePoll(async () => {
-        const sent = await sock.sendMessage(b.groupJid, { text: textBody });
-        if (sent?.key?.id) state.sentMsgIds.add(sent.key.id);
-        await sendControlMsg(`✅ Sent Study Tracker to *${b.groupName || b.groupJid}*.`);
-      });
-    }
-    return;
-  }
-
-  if (cmd === '#vidya' && isAuthorized(senderJid, channel, 'vidya_avidya')) {
-    const bindings = state.bindings.filter((b) => (b.bindKey === 'vidya_avidya' || b.category === 'vidya_avidya') && b.groupJid);
-    const isTest = args[0]?.toLowerCase() === 'test';
-    const dateArg = (isTest ? args[1] : args[0]) || '';
-    const targetDate = /^\d{2}\/\d{2}\/\d{2}$/.test(dateArg) ? dateArg : undefined;
-    const payload = dailyPosts.buildVidyaPollPayload(targetDate);
-    if (isTest) {
-      await sendPoll(chatJid, payload);
-      return;
-    }
-    if (!bindings.length) return sendControlMsg('⚠️ `vidya_avidya` is not bound to any group yet. Use `#find` and `#bind`.');
-    for (const b of bindings) {
-      enqueuePoll(async () => {
-        const sent = await sendPoll(b.groupJid, payload);
-        if (sent?.key?.id) await sendControlMsg(`✅ Sent Vidya-Avidya poll to *${b.groupName || b.groupJid}*.`);
-        else await sendControlMsg(`⚠️ Failed to send Vidya-Avidya poll to *${b.groupName || b.groupJid}*.`);
-      });
-    }
-    return;
-  }
 
   if (cmd === '#schedule' && fullAuth) {
     const raw = text.trim().slice('#schedule'.length).trim();
@@ -687,12 +503,6 @@ async function processIncomingMessage({ sock, chatJid, senderJid, text, quotedId
     return sendControlMsg(`🔕 No-DM for *${rec.name}*: *${rec.dnd ? 'ON' : 'OFF'}*.`);
   }
 
-  if (cmd === '#reminders' && fullAuth) {
-    const binding = state.bindings.find((b) => b.bindKey === 'gita_attendance');
-    if (!binding) return sendControlMsg('⚠️ `gita_attendance` binding missing.');
-    await reminders.runDailyReminderCheck({ sendControlMsg, binding });
-    return;
-  }
 
   if (cmd === '#track_members' && fullAuth) {
     const urlIdx = args.findIndex((a) => a.includes('docs.google.com/spreadsheets'));
@@ -707,48 +517,12 @@ async function processIncomingMessage({ sock, chatJid, senderJid, text, quotedId
     return;
   }
 
-  if (cmd === '#outreach_sync' && fullAuth) {
-    const res = await outreachMaster.syncMasterOutreach({ forceDir: true, sendNotice: (t) => sock.sendMessage(chatJid, { text: t }) });
-    return sock.sendMessage(chatJid, { text: `✅ Outreach Master synced: *${res.total}* total active contacts (+${res.added} new).` });
-  }
 
-  if (cmd === '#outreach_assign' && fullAuth) {
-    await outreachMaster.assignDailyCalls({ sendGroupMentionText, sendNotice: (t) => sock.sendMessage(chatJid, { text: t }) });
-    return;
-  }
 
-  if (cmd === '#outreach_poll' && fullAuth) {
-    await outreachMaster.sendWeeklyAvailabilityPoll({ sendPoll, sendNotice: (t) => sock.sendMessage(chatJid, { text: t }) });
-    return;
-  }
 
-  if (cmd === '#outreach_clean_exits' && fullAuth) {
-    await outreachMaster.cleanExitedMembers({ target: args.join(' ') || 'all', sendNotice: (t) => sock.sendMessage(chatJid, { text: t }) });
-    return;
-  }
 
-  if (cmd === '#outreach_cap' && fullAuth) {
-    const cap = parseInt(args[0], 10);
-    if (!cap || cap < 1) return sock.sendMessage(chatJid, { text: 'Usage: `#outreach_cap <number>`' });
-    await saveSetting('OUTREACH_DAILY_CAP', String(cap), 'Default daily calls per caller');
-    return sock.sendMessage(chatJid, { text: `✅ Outreach daily call cap set to *${cap}*.` });
-  }
 
-  if (cmd === '#outreach_event' && fullAuth) {
-    const ev = args.join(' ').trim();
-    if (!ev || ev.toLowerCase() === 'clear') {
-      await saveSetting('OUTREACH_ACTIVE_EVENT', '');
-      return sock.sendMessage(chatJid, { text: '⏹️ Cleared active outreach event.' });
-    }
-    await saveSetting('OUTREACH_ACTIVE_EVENT', ev);
-    await saveSetting('OUTREACH_ACTIVE_EVENT_EXPIRES', String(Date.now() + 6 * 86400000));
-    return sock.sendMessage(chatJid, { text: `🏷️ Active outreach event set to *${ev}* (auto-expires in 6 days).` });
-  }
 
-  if (cmd === '#outreach_report' && fullAuth) {
-    await outreachMaster.syncFormResponsesAndReport({ sendNotice: (t) => sock.sendMessage(chatJid, { text: t }), sendReport: true });
-    return;
-  }
 
   if (cmd === '#track_notify' && fullAuth) {
     const toggle = (args[args.length - 1] || '').toLowerCase();
@@ -765,51 +539,6 @@ async function processIncomingMessage({ sock, chatJid, senderJid, text, quotedId
     return;
   }
 
-  if (cmd === '#gita' && isAuthorized(senderJid, channel, 'gita_attendance')) {
-    const baseBinding = state.bindings.find((b) => b.bindKey === 'gita_attendance');
-    if (!baseBinding) return sendControlMsg('⚠️ `gita_attendance` binding row missing in Master Sheet.');
-
-    const isTest = args[0]?.toLowerCase() === 'test';
-    const cleanArgs = isTest ? args.slice(1) : args;
-    const binding = isTest
-      ? { ...baseBinding, bindKey: 'gita_test', groupJid: chatJid }
-      : baseBinding;
-
-    if (!binding.groupJid) return sendControlMsg('⚠️ `gita_attendance` is not bound to a group yet. Use `#find` and `#bind`.');
-
-    const dateMatch = cleanArgs[0] && /^\d{2}\/\d{2}\/\d{2}$/.test(cleanArgs[0]) ? cleanArgs[0] : null;
-    const targetDate = dateMatch || formatISTDate();
-    const sessionOverride = dateMatch ? cleanArgs.slice(1).join(' ') : cleanArgs.join(' ');
-    await sendControlMsg('⏳ Command received, preparing poll...');
-    const fourth = await generateTauntOption(sessionOverride || 'Today');
-
-    const res = await gita.dispatchGitaPoll({
-      sendPoll,
-      sendControlMsg,
-      binding,
-      targetDate,
-      sessionOverride: sessionOverride || undefined,
-      fourthOptionOverride: fourth,
-      force: isTest,
-      isTest,
-    });
-
-    if (res.status === 'SENT' && !isTest) {
-      await sendControlMsg(`✅ Sent Gita poll (*${res.dateStr}* — *${res.sessionName || 'Session'}*) to *${binding.groupName || binding.groupJid}*.`);
-    } else if (res.status === 'ALREADY_SENT') {
-      const msg = await sendControlMsg(`⚠️ Gita poll for *${targetDate}* was already sent today. Quote-reply *Yes* to send again.`);
-      if (msg?.key?.id) {
-        state.pendingPrompts.set(msg.key.id, {
-          type: 'CONFIRM_DUPLICATE_POLL',
-          sendPoll,
-          sendControlMsg,
-          binding,
-          targetDate,
-          sessionOverride: sessionOverride || undefined,
-        });
-      }
-    }
-  }
 }
 
 module.exports = { processIncomingMessage };

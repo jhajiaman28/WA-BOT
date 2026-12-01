@@ -37,7 +37,7 @@ async function tgApi(method, body = {}) {
   return data;
 }
 
-async function sendText(chatId, text, replyMarkup = null) {
+async function sendText(chatId, text, replyMarkup = null, threadId = null) {
   const payload = {
     chat_id: chatId,
     text: String(text).slice(0, 4000),
@@ -45,21 +45,76 @@ async function sendText(chatId, text, replyMarkup = null) {
     disable_web_page_preview: true,
   };
   if (replyMarkup) payload.reply_markup = replyMarkup;
+  if (threadId) payload.message_thread_id = Number(threadId);
   return tgApi('sendMessage', payload);
 }
 
-async function sendAdminAlert(text) {
-  if (!isTelegramConfigured()) return;
-  for (const adminId of TELEGRAM_ADMIN_IDS) {
-    await sendText(adminId, text).catch(() => {});
+async function sendDocument(chatId, filename, buffer, caption = '', threadId = null) {
+  if (!TELEGRAM_BOT_TOKEN) return null;
+  const form = new FormData();
+  form.append('chat_id', String(chatId));
+  if (threadId) form.append('message_thread_id', String(threadId));
+  if (caption) form.append('caption', caption.slice(0, 1000));
+  form.append('document', new Blob([buffer], { type: 'application/pdf' }), filename);
+  const res = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument`, {
+    method: 'POST',
+    body: form,
+  });
+  const data = await res.json().catch(() => null);
+  if (!data?.ok) console.error('[TG sendDocument]', data?.description || res.status);
+  return data;
+}
+
+async function editText(chatId, messageId, text, replyMarkup = null) {
+  const payload = {
+    chat_id: chatId,
+    message_id: messageId,
+    text: String(text).slice(0, 4000),
+    parse_mode: 'HTML',
+    disable_web_page_preview: true,
+  };
+  if (replyMarkup) payload.reply_markup = replyMarkup;
+  const res = await tgApi('editMessageText', payload);
+  if (!res?.ok) return sendText(chatId, text, replyMarkup);
+  return res;
+}
+
+function getTopicTarget(topic) {
+  const groupId = (state.settings.TG_TOPIC_GROUP_ID || '').trim();
+  const threadId = (state.settings[`TG_TOPIC_${String(topic || '').toUpperCase()}`] || '').trim();
+  if (groupId && threadId) return { chatId: groupId, threadId: Number(threadId) };
+  return null;
+}
+
+function checkWrongTopic(chatId, threadId, expectedTopic) {
+  const target = getTopicTarget(expectedTopic);
+  if (!target) return null;
+  if (String(chatId) === String(target.chatId) && Number(threadId || 0) !== Number(target.threadId)) {
+    return `Please run this inside your <b>${esc(expectedTopic)}</b> topic.`;
   }
+  return null;
+}
+
+async function sendTopicAlert(topic, text, replyMarkup = null) {
+  if (!isTelegramConfigured()) return;
+  const target = getTopicTarget(topic);
+  if (target) {
+    await sendText(target.chatId, text, replyMarkup, target.threadId).catch(() => {});
+    return;
+  }
+  const primaryAdmin = TELEGRAM_ADMIN_IDS[0];
+  if (primaryAdmin) await sendText(primaryAdmin, text, replyMarkup).catch(() => {});
+}
+
+async function sendAdminAlert(text) {
+  return sendTopicAlert('system', text);
 }
 
 function esc(s = '') {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function registerConfirm(chatId, summaryHtml, fn) {
+function registerConfirm(chatId, summaryHtml, fn, threadId = null) {
   const id = `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   pendingActions.set(id, { fn, summaryHtml, createdAt: Date.now() });
   for (const [k, v] of pendingActions.entries()) {
@@ -70,55 +125,236 @@ function registerConfirm(chatId, summaryHtml, fn) {
       { text: 'Confirm & Send', callback_data: `confirm:${id}` },
       { text: 'Cancel', callback_data: `cancel:${id}` },
     ]],
-  });
+  }, threadId);
 }
+
+async function proposeCallerReassignment(proposal) {
+  if (!isTelegramConfigured() || !proposal) return;
+  const availList = proposal.available.length
+    ? proposal.available.map((c) => `• ${esc(c.name)} (cap ${c.cap})`).join('\n')
+    : '• None available today';
+  const leaveList = proposal.onLeave.length
+    ? `\n\n<b>On Temporary Leave:</b>\n${proposal.onLeave.map((c) => `• ${esc(c.name)} — ${c.leaveDaysLeft}d left (until ${esc(c.leaveUntil)})`).join('\n')}`
+    : '';
+  const summaryHtml = `<b>Mid-Day Caller Unavailable:</b> ${esc(proposal.callerName)}\nPending calls today: <b>${proposal.pendingCount}</b>\n\n<b>Available Today:</b>\n${availList}${leaveList}\n\nAuto-split pending calls across available callers?`;
+  const target = getTopicTarget('outreach');
+  const chatId = target ? target.chatId : TELEGRAM_ADMIN_IDS[0];
+  const threadId = target ? target.threadId : null;
+  if (!chatId) return;
+
+  return registerConfirm(chatId, summaryHtml, async () => {
+    await outreachMaster.executeReassignment({
+      callerName: proposal.callerName,
+      sendGroupMentionText: waBridge.sendGroupMentionText || waBridge.sendGroupText,
+      sendNotice: (m) => sendTopicAlert('outreach', esc(m)),
+    });
+  }, threadId);
+}
+
+const OUTREACH_HELP = `<b>Outreach Subcommands (/outreach ...)</b>
+• <code>/outreach events</code> — Contact counts by Event &amp; active focus
+• <code>/outreach focus &lt;sole|priority|clear&gt; [ev1, ev2] [DD/MM/YY]</code>
+• <code>/outreach cap &lt;1-50&gt;</code> — Set default daily calls per caller
+• <code>/outreach off &lt;name&gt; &lt;days&gt;</code> | <code>on &lt;name&gt;</code> — Caller leave
+• <code>/outreach sync</code> — Sync Master Outreach Sheet
+• <code>/outreach assign</code> — Assign Today's Calls (with confirm)
+• <code>/outreach poll</code> — Post Weekly Caller Availability Poll
+• <code>/outreach report</code> — Sync Form Responses &amp; send report
+• <code>/outreach export &lt;interested|not_interested|recall|unclear|all&gt; [event]</code> — Download PDF
+• <code>/outreach clean [group|all]</code> — Move exited rows to Exit_List
+• <code>/outreach forward &lt;phone|off&gt;</code> — Forward 9:45 PM report to 1 person`;
 
 const TG_HELP = `<b>WA-BOT v2 — Telegram Control Plane</b>
 
-<b>Status &amp; System</b>
-/status — Live health, DB, WhatsApp &amp; LID stats
-/qr — WhatsApp QR link (if disconnected)
-/reconnect — Retry WhatsApp connection
-/reset_auth — Clear session &amp; generate fresh QR
-/sync — Reload Master Sheet &amp; state
-/sync_votes — Re-sync cached Gita votes
-/schedules — View bound crons &amp; custom schedules
-/lid_stats — Central Supabase LID map stats
-/pause [key] — Pause all or one schedule
-/resume [key] — Resume schedules
-/cancel — Clear pending prompts &amp; active jobs
-/kill — Full Emergency Stop
-/wake — Resume from Emergency Stop
+<b>System &amp; Safety</b>
+/status — Live health, WhatsApp, DB &amp; LID stats
+/qr | /reconnect | /reset_auth — WhatsApp login
+/sync | /sync_votes | /schedules
+/bind_topic &lt;outreach|poll|gita|system&gt;
+/pause [key] | /resume [key]
+/cancel | /kill | /wake
 
 <b>Polls, Reports &amp; Reminders</b>
 /gita [test] [DD/MM/YY] [Session]
-/daily [test] [DD/MM/YY]
-/weekly [test] [DD/MM/YY]
-/study [test] [DD/MM/YY]
-/vidya [test] [DD/MM/YY]
+/daily [test] [DD/MM/YY] | /weekly [test] [DD/MM/YY]
+/study [test] [DD/MM/YY] | /vidya [test] [DD/MM/YY]
 /reminders — Run Gita non-voter reminder check
-/quiz [cmd] — Run Poll Preparation command (e.g. /quiz #status)
 
-<b>Outreach &amp; Callers</b>
-/outreach_sync — Sync Master Outreach Sheet
-/outreach_assign — Assign daily calls (with confirm)
-/outreach_report — Sync Form Responses &amp; send report
-/outreach_poll — Send weekly caller availability poll
-/outreach_clean [group|all] — Clean exited members
+<b>Outreach &amp; Poll Prep</b>
+/outreach — View all Outreach subcommands
+/quiz — View all Poll Preparation subcommands
 
 <b>Groups &amp; Tracking</b>
-/find [keyword] — Search WhatsApp groups &amp; JIDs
-/tracked — List tracked groups &amp; status
-/untrack [keyword] — Pause tracking for a group`;
+/find [keyword] | /tracked | /untrack &lt;keyword&gt;`;
 
-async function handleCommand(chatId, rawText) {
+async function handleOutreachSubcommand(chatId, args, threadId) {
+  const reply = (html, markup = null) => sendText(chatId, html, markup, threadId);
+  const sub = (args[0] || 'help').toLowerCase();
+  const rest = args.slice(1);
+
+  if (sub === 'help') return reply(OUTREACH_HELP);
+
+  const topicErr = checkWrongTopic(chatId, threadId, 'outreach');
+  if (topicErr) return reply(topicErr);
+
+  if (sub === 'events') {
+    const prog = await reply('Reading Master Outreach events...');
+    const info = await outreachMaster.getEventBreakdown();
+    const lines = [
+      '<b>Outreach Events &amp; Sources</b>',
+      `Focus: <b>${esc(info.focusMode.toUpperCase())}</b>${info.focusEvent ? ` — <code>${esc(info.focusEvent)}</code>` : ''}${info.targetDate ? ` (Target: ${esc(info.targetDate)})` : ''}`,
+      `Default Daily Cap: <b>${info.dailyCap}</b> | Pending Review: <b>${info.totalPendingReview}</b>\n`,
+      ...info.events.map(([ev, s]) => `• <b>${esc(ev)}</b>: ${s.total} total (${s.notCalled} new, ${s.recall} recall, ${s.pendingReview} unreviewed)`),
+    ];
+    return prog?.result?.message_id ? editText(chatId, prog.result.message_id, lines.join('\n')) : reply(lines.join('\n'));
+  }
+
+  if (sub === 'focus') {
+    const mode = rest[0] || '';
+    const lastArg = rest[rest.length - 1] || '';
+    const hasDate = /^\d{2}\/\d{2}\/\d{2}$/.test(lastArg) && rest.length >= 3;
+    const targetDate = hasDate ? lastArg : '';
+    const keyword = (hasDate ? rest.slice(1, -1) : rest.slice(1)).join(' ');
+    const msg = await outreachMaster.setEventFocus({ mode, keyword, targetDate });
+    return reply(esc(msg));
+  }
+
+  if (sub === 'cap') {
+    const cap = Number(rest[0]);
+    if (!cap || cap < 1 || cap > 50) return reply('Usage: <code>/outreach cap &lt;1-50&gt;</code>');
+    await saveSetting('OUTREACH_DAILY_CAP', String(cap), 'Default daily calls per caller');
+    return reply(`Default daily call cap updated to <b>${cap}</b> (stays active until you change it).`);
+  }
+
+  if (sub === 'off') {
+    const days = Number(rest[rest.length - 1]);
+    const name = rest.slice(0, -1).join(' ').trim();
+    if (!name || !days || days < 1) return reply('Usage: <code>/outreach off &lt;Caller Name&gt; &lt;days&gt;</code>');
+    const res = await outreachMaster.setCallerLeave({ name, days });
+    return reply(esc(res.message));
+  }
+
+  if (sub === 'on') {
+    const name = rest.join(' ').trim();
+    if (!name) return reply('Usage: <code>/outreach on &lt;Caller Name&gt;</code>');
+    const res = await outreachMaster.setCallerLeave({ name, days: 0 });
+    return reply(esc(res.message));
+  }
+
+  if (sub === 'forward') {
+    const val = (rest[0] || '').trim();
+    if (!val) return reply('Usage: <code>/outreach forward &lt;10-digit phone|off&gt;</code>');
+    if (val.toLowerCase() === 'off') {
+      await saveSetting('OUTREACH_REPORT_FORWARD_JID', '', 'Optional 1-person daily report forward JID');
+      return reply('Disabled daily Outreach report auto-forward.');
+    }
+    const digits = val.replace(/\D/g, '').slice(-10);
+    if (digits.length !== 10) return reply('Provide a valid 10-digit Indian phone number or <code>off</code>.');
+    await saveSetting('OUTREACH_REPORT_FORWARD_JID', `91${digits}@s.whatsapp.net`, 'Optional 1-person daily report forward JID');
+    return reply(`Daily 9:45 PM Outreach report will auto-forward to <code>+91${digits}</code>.`);
+  }
+
+  if (sub === 'export') {
+    const filter = (rest[0] || 'interested').toLowerCase();
+    const eventQuery = rest.slice(1).join(' ').trim();
+    const prog = await reply('Generating Outreach PDF...');
+    const res = await outreachMaster.generateOutreachExportPdf({ filter, eventQuery });
+    if (prog?.result?.message_id) {
+      await editText(chatId, prog.result.message_id, `Prepared <b>${esc(res.label)}</b> PDF (${res.count} contact(s)). Sending file...`);
+    }
+    return sendDocument(
+      chatId,
+      res.filename,
+      res.buffer,
+      `${res.label}${eventQuery ? ` (${eventQuery})` : ''}: ${res.count} contact(s)`,
+      threadId
+    );
+  }
+
+  if (sub === 'sync') {
+    const prog = await reply('Syncing Master Outreach Sheet...');
+    await outreachMaster.syncMasterOutreach({
+      forceDir: true,
+      sendNotice: (m) => (prog?.result?.message_id ? editText(chatId, prog.result.message_id, esc(m)) : reply(esc(m))),
+    });
+    return;
+  }
+
+  if (sub === 'report') {
+    const prog = await reply('Syncing Form Responses &amp; building Outreach report...');
+    await outreachMaster.syncFormResponsesAndReport({
+      sendNotice: (m) => (prog?.result?.message_id ? editText(chatId, prog.result.message_id, esc(m)) : reply(esc(m))),
+      sendReport: true,
+      sendForward: waBridge?.sendDM,
+    });
+    return;
+  }
+
+  if (sub === 'assign') {
+    return registerConfirm(
+      chatId,
+      'Confirm running <b>Daily Outreach Call Assignment</b> and posting assignments to the Callers WhatsApp group?',
+      async () => {
+        await outreachMaster.assignDailyCalls({
+          sendGroupMentionText: waBridge.sendGroupMentionText || waBridge.sendGroupText,
+          sendNotice: (m) => reply(esc(m)),
+        });
+      },
+      threadId
+    );
+  }
+
+  if (sub === 'poll') {
+    return registerConfirm(
+      chatId,
+      'Confirm sending the <b>Weekly Caller Availability Poll</b> to the Callers WhatsApp group?',
+      async () => {
+        await outreachMaster.sendWeeklyAvailabilityPoll({
+          sendPoll: waBridge.sendPoll,
+          sendNotice: (m) => reply(esc(m)),
+        });
+      },
+      threadId
+    );
+  }
+
+  if (sub === 'clean') {
+    const target = rest.join(' ').trim() || 'all';
+    return registerConfirm(
+      chatId,
+      `Confirm cleaning exited members from Outreach for target: <b>${esc(target)}</b>?`,
+      async () => {
+        await outreachMaster.cleanExitedMembers({
+          target,
+          sendNotice: (m) => reply(esc(m)),
+        });
+      },
+      threadId
+    );
+  }
+
+  return reply(OUTREACH_HELP);
+}
+
+async function handleCommand(chatId, rawText, threadId = null) {
   const parts = rawText.trim().split(/\s+/);
   const cmd = parts[0].toLowerCase().split('@')[0];
   const args = parts.slice(1);
   console.log(`[CMD:Telegram] ${rawText.slice(0, 60)}`);
 
-  if (cmd === '/start' || cmd === '/help') {
-    return sendText(chatId, TG_HELP);
+  const reply = (html, markup = null) => sendText(chatId, html, markup, threadId);
+
+  if (cmd === '/start' || cmd === '/help') return reply(TG_HELP);
+
+  if (cmd === '/bind_topic') {
+    const topic = (args[0] || '').toLowerCase();
+    if (!['outreach', 'poll', 'gita', 'system'].includes(topic)) {
+      return reply('Usage: <code>/bind_topic &lt;outreach|poll|gita|system&gt;</code> inside a Telegram Topics group thread.');
+    }
+    if (!threadId) return reply('Send this command inside a specific Topic thread in your Telegram group.');
+    await saveSetting('TG_TOPIC_GROUP_ID', String(chatId), 'Telegram Topics group ID');
+    await saveSetting(`TG_TOPIC_${topic.toUpperCase()}`, String(threadId), `Telegram topic thread for ${topic}`);
+    return reply(`Bound this topic to <b>${esc(topic)}</b> alerts.`);
   }
 
   if (cmd === '/status') {
@@ -127,7 +363,7 @@ async function handleCommand(chatId, rawText) {
     const paused = state.settings.SCHEDULE_PAUSED === 'TRUE' ? 'PAUSED' : 'ACTIVE';
     const sandbox = state.settings.CONTROL_GROUP_JID || 'Not set';
     const activeTracked = state.trackedGroups.filter((t) => t.status === 'ACTIVE').length;
-    return sendText(chatId, [
+    return reply([
       emergency ? '<b>EMERGENCY STOP ACTIVE</b> (/wake to resume)' : '<b>WA-BOT v2 Status</b>',
       `WhatsApp: <b>${waStatus.isConnected ? 'Connected' : `Disconnected${waStatus.lastDisconnectCode ? ` (code: ${esc(waStatus.lastDisconnectCode)}${waStatus.reconnectPaused ? ', paused' : ''})` : ''}`}</b>`,
       `Supabase DB: <b>${db.isDbReady() ? `Connected (${db.getAuthKeyCount()} keys)` : 'Off (Legacy mode)'}</b>`,
@@ -143,8 +379,8 @@ async function handleCommand(chatId, rawText) {
   }
 
   if (cmd === '/reconnect') {
-    await sendText(chatId, 'Retrying WhatsApp connection...');
-    waBridge?.startWhatsApp?.({ manual: true }).catch((e) => sendText(chatId, `Reconnect error: <code>${esc(e.message)}</code>`));
+    await reply('Retrying WhatsApp connection...');
+    waBridge?.startWhatsApp?.({ manual: true }).catch((e) => reply(`Reconnect error: <code>${esc(e.message)}</code>`));
     return;
   }
 
@@ -153,18 +389,18 @@ async function handleCommand(chatId, rawText) {
       chatId,
       'Confirm clearing the current WhatsApp session in Supabase and generating a <b>fresh QR code</b>? (You will need to scan once at /qr.)',
       async () => {
-        await sendText(chatId, 'Clearing session &amp; starting fresh QR login...');
+        await reply('Clearing session &amp; starting fresh QR login...');
         await waBridge?.resetAuthAndReconnect?.();
-        await sendText(chatId, `Open your QR page to scan:
-${RENDER_EXTERNAL_URL}/qr`);
-      }
+        await reply(`Open your QR page to scan:\n${RENDER_EXTERNAL_URL}/qr`);
+      },
+      threadId
     );
   }
 
   if (cmd === '/qr') {
     const waStatus = waBridge?.getStatus?.() || { isConnected: false };
-    if (waStatus.isConnected) return sendText(chatId, 'WhatsApp is already connected.');
-    return sendText(chatId, `Open your QR page to link WhatsApp:\n${RENDER_EXTERNAL_URL}/qr`);
+    if (waStatus.isConnected) return reply('WhatsApp is already connected.');
+    return reply(`Open your QR page to link WhatsApp:\n${RENDER_EXTERNAL_URL}/qr`);
   }
 
   if (cmd === '/kill') {
@@ -172,16 +408,16 @@ ${RENDER_EXTERNAL_URL}/qr`);
     state.pendingPrompts.clear();
     pendingActions.clear();
     await saveSetting('EMERGENCY_STOP', 'TRUE', 'Full bot shutdown');
-    return sendText(chatId, '<b>EMERGENCY STOP ACTIVATED.</b> All polls, jobs, syncs &amp; schedules halted. Send /wake to resume.');
+    return reply('<b>EMERGENCY STOP ACTIVATED.</b> All polls, jobs, syncs &amp; schedules halted. Send /wake to resume.');
   }
 
   if (cmd === '/wake') {
     await saveSetting('EMERGENCY_STOP', 'FALSE', 'Full bot shutdown');
-    return sendText(chatId, '<b>Bot Resumed.</b> All commands and schedules are active again.');
+    return reply('<b>Bot Resumed.</b> All commands and schedules are active again.');
   }
 
   if (state.settings.EMERGENCY_STOP === 'TRUE') {
-    return sendText(chatId, 'Bot is in <b>EMERGENCY STOP</b> mode. Send /wake to resume.');
+    return reply('Bot is in <b>EMERGENCY STOP</b> mode. Send /wake to resume.');
   }
 
   if (cmd === '/cancel') {
@@ -189,16 +425,16 @@ ${RENDER_EXTERNAL_URL}/qr`);
     const n = state.pendingPrompts.size + pendingActions.size;
     state.pendingPrompts.clear();
     pendingActions.clear();
-    return sendText(chatId, `Cancelled active jobs and cleared ${n} pending prompt(s).`);
+    return reply(`Cancelled active jobs and cleared ${n} pending prompt(s).`);
   }
 
   if (cmd === '/sync') {
     await loadMasterState();
-    return sendText(chatId, `Reloaded Master Sheet (${state.bindings.length} bindings, ${state.members.length} members, ${state.activePolls.size} active polls, ${state.trackedGroups.length} tracked groups).`);
+    return reply(`Reloaded Master Sheet (${state.bindings.length} bindings, ${state.members.length} members, ${state.activePolls.size} active polls, ${state.trackedGroups.length} tracked groups).`);
   }
 
   if (cmd === '/sync_votes') {
-    await gita.syncCachedVotes((msg) => sendText(chatId, esc(msg)));
+    await gita.syncCachedVotes((msg) => reply(esc(msg)));
     return;
   }
 
@@ -216,34 +452,22 @@ ${RENDER_EXTERNAL_URL}/qr`);
         lines.push(`• <code>${esc(s.id)}</code> — ${esc(s.runAt)} (${esc(s.repeat)}): ${esc(s.payload)}`);
       }
     }
-    return sendText(chatId, lines.join('\n'));
-  }
-
-  if (cmd === '/lid_stats') {
-    const withPhone = state.members.filter((m) => m.phoneJid && !String(m.phoneJid).includes('@lid')).length;
-    const withLid = state.members.filter((m) => m.lid).length;
-    return sendText(chatId, [
-      '<b>Central LID Resolution Stats</b>',
-      `Supabase <code>wa_lid_map</code>: <b>${db.getLidCount()}</b> entries`,
-      `Registered Members: <b>${state.members.length}</b>`,
-      `Members with Phone JID: <b>${withPhone}</b>`,
-      `Members with Saved LID: <b>${withLid}</b>`,
-    ].join('\n'));
+    return reply(lines.join('\n'));
   }
 
   if (cmd === '/tracked') {
-    if (!state.trackedGroups.length) return sendText(chatId, 'No groups listed in <code>Tracked_Groups</code>.');
+    if (!state.trackedGroups.length) return reply('No groups listed in <code>Tracked_Groups</code>.');
     const lines = ['<b>Tracked Groups</b>'];
     for (const t of state.trackedGroups) {
       lines.push(`• <b>${esc(t.groupName)}</b> — <b>${esc(t.status)}</b> (Notify: ${t.notifyControl ? 'ON' : 'OFF'})\n  <code>${esc(t.groupJid)}</code>`);
     }
-    return sendText(chatId, lines.join('\n'));
+    return reply(lines.join('\n'));
   }
 
   if (cmd === '/untrack') {
     const query = args.join(' ').trim();
-    if (!query) return sendText(chatId, 'Usage: <code>/untrack &lt;group keyword&gt;</code>');
-    await memberTracker.untrackGroup({ query, sendControlMsg: (m) => sendText(chatId, esc(m)) });
+    if (!query) return reply('Usage: <code>/untrack &lt;group keyword&gt;</code>');
+    await memberTracker.untrackGroup({ query, sendControlMsg: (m) => reply(esc(m)) });
     return;
   }
 
@@ -251,28 +475,28 @@ ${RENDER_EXTERNAL_URL}/qr`);
     const key = args[0];
     if (key) {
       await saveSetting(`PAUSED_${key}`, 'TRUE', `Pause schedule for ${key}`);
-      return sendText(chatId, `Paused schedule for <b>${esc(key)}</b>.`);
+      return reply(`Paused schedule for <b>${esc(key)}</b>.`);
     }
     await saveSetting('SCHEDULE_PAUSED', 'TRUE');
-    return sendText(chatId, 'All scheduled jobs paused.');
+    return reply('All scheduled jobs paused.');
   }
 
   if (cmd === '/resume') {
     const key = args[0];
     if (key) {
       await saveSetting(`PAUSED_${key}`, 'FALSE', `Pause schedule for ${key}`);
-      return sendText(chatId, `Resumed schedule for <b>${esc(key)}</b>.`);
+      return reply(`Resumed schedule for <b>${esc(key)}</b>.`);
     }
     await saveSetting('SCHEDULE_PAUSED', 'FALSE');
-    return sendText(chatId, 'All scheduled jobs resumed.');
+    return reply('All scheduled jobs resumed.');
   }
 
   if (cmd === '/find') {
     const sock = waBridge?.getSock?.();
     if (!sock || !waBridge.getStatus().isConnected) {
-      return sendText(chatId, 'WhatsApp is disconnected. Cannot search groups right now.');
+      return reply('WhatsApp is disconnected. Cannot search groups right now.');
     }
-    await sendText(chatId, 'Searching WhatsApp groups...');
+    const prog = await reply('Searching WhatsApp groups...');
     const query = args.join(' ').toLowerCase();
     const raw = await Promise.race([
       sock.groupFetchAllParticipating(),
@@ -281,17 +505,18 @@ ${RENDER_EXTERNAL_URL}/qr`);
     const list = Object.values(raw)
       .filter((g) => !query || query === 'all' || (g.subject || '').toLowerCase().includes(query))
       .slice(0, 20);
-    if (!list.length) return sendText(chatId, `No groups matched "${esc(query)}".`);
-    const lines = list.map((g, i) => `${i + 1}. <b>${esc(g.subject)}</b> (${g.participants?.length || 0})\n<code>${esc(g.id)}</code>`);
-    return sendText(chatId, lines.join('\n\n'));
+    const out = !list.length
+      ? `No groups matched "${esc(query)}".`
+      : list.map((g, i) => `${i + 1}. <b>${esc(g.subject)}</b> (${g.participants?.length || 0})\n<code>${esc(g.id)}</code>`).join('\n\n');
+    return prog?.result?.message_id ? editText(chatId, prog.result.message_id, out) : reply(out);
   }
 
   if (cmd === '/reminders') {
     const binding = state.bindings.find((b) => b.bindKey === 'gita_attendance');
-    if (!binding) return sendText(chatId, 'No <code>gita_attendance</code> binding found.');
-    await sendText(chatId, 'Running Gita non-voter reminder check...');
+    if (!binding) return reply('No <code>gita_attendance</code> binding found.');
+    const prog = await reply('Running Gita non-voter reminder check...');
     await reminders.runDailyReminderCheck({
-      sendControlMsg: (m) => sendText(chatId, esc(m)),
+      sendControlMsg: (m) => (prog?.result?.message_id ? editText(chatId, prog.result.message_id, esc(m)) : reply(esc(m))),
       binding,
     });
     return;
@@ -299,11 +524,15 @@ ${RENDER_EXTERNAL_URL}/qr`);
 
   if (cmd === '/quiz') {
     const qText = args.join(' ').trim() || '#help';
+    if (qText !== '#help' && qText.toLowerCase() !== 'help') {
+      const topicErr = checkWrongTopic(chatId, threadId, 'poll');
+      if (topicErr) return reply(topicErr);
+    }
     const pollCtrlJid = quiz.getPollControlJid?.() || state.settings.CONTROL_GROUP_JID;
     const ownerJid = `${require('./config').OWNER_PHONE || 'owner'}@s.whatsapp.net`;
     const fakeSock = {
       sendMessage: async (_jid, payload) => {
-        if (payload?.text) await sendText(chatId, esc(payload.text));
+        if (payload?.text) await reply(esc(payload.text));
       },
       groupFetchAllParticipating: () => waBridge?.getSock?.()?.groupFetchAllParticipating?.() || {},
     };
@@ -311,69 +540,15 @@ ${RENDER_EXTERNAL_URL}/qr`);
       sock: fakeSock,
       chatJid: pollCtrlJid,
       senderJid: ownerJid,
-      text: qText,
+      text: qText.toLowerCase() === 'help' ? '#help' : qText,
       globalEmergencyStop: state.settings.EMERGENCY_STOP === 'TRUE',
     });
-    if (!handled) await sendText(chatId, `Quiz command not recognized: <code>${esc(qText)}</code>`);
+    if (!handled) await reply(`Quiz command not recognized: <code>${esc(qText)}</code>`);
     return;
   }
 
-  if (cmd === '/outreach_sync') {
-    await sendText(chatId, 'Syncing Master Outreach Sheet...');
-    await outreachMaster.syncMasterOutreach({
-      forceDir: true,
-      sendNotice: (m) => sendText(chatId, esc(m)),
-    });
-    return;
-  }
-
-  if (cmd === '/outreach_report') {
-    await sendText(chatId, 'Syncing Form Responses &amp; building Outreach report...');
-    await outreachMaster.syncFormResponsesAndReport({
-      sendNotice: (m) => sendText(chatId, esc(m)),
-      sendReport: true,
-    });
-    return;
-  }
-
-  if (cmd === '/outreach_assign') {
-    return registerConfirm(
-      chatId,
-      'Confirm running <b>Daily Outreach Call Assignment</b> and posting assignments to the Callers WhatsApp group?',
-      async () => {
-        await outreachMaster.assignDailyCalls({
-          sendGroupMentionText: waBridge.sendGroupMentionText || waBridge.sendGroupText,
-          sendNotice: (m) => sendText(chatId, esc(m)),
-        });
-      }
-    );
-  }
-
-  if (cmd === '/outreach_poll') {
-    return registerConfirm(
-      chatId,
-      'Confirm sending the <b>Weekly Caller Availability Poll</b> to the Callers WhatsApp group?',
-      async () => {
-        await outreachMaster.sendWeeklyAvailabilityPoll({
-          sendPoll: waBridge.sendPoll,
-          sendNotice: (m) => sendText(chatId, esc(m)),
-        });
-      }
-    );
-  }
-
-  if (cmd === '/outreach_clean') {
-    const target = args.join(' ').trim() || 'all';
-    return registerConfirm(
-      chatId,
-      `Confirm cleaning exited members from Outreach for target: <b>${esc(target)}</b>?`,
-      async () => {
-        await outreachMaster.cleanExitedMembers({
-          target,
-          sendNotice: (m) => sendText(chatId, esc(m)),
-        });
-      }
-    );
+  if (cmd === '/outreach') {
+    return handleOutreachSubcommand(chatId, args, threadId);
   }
 
   if (cmd === '/gita') {
@@ -383,16 +558,16 @@ ${RENDER_EXTERNAL_URL}/qr`);
     const targetDate = hasDate ? rest[0] : formatISTDate();
     const sessionOverride = (hasDate ? rest.slice(1) : rest).join(' ').trim();
     const baseBinding = state.bindings.find((b) => b.bindKey === 'gita_attendance');
-    if (!baseBinding) return sendText(chatId, 'No <code>gita_attendance</code> binding found in Master Sheet.');
+    if (!baseBinding) return reply('No <code>gita_attendance</code> binding found in Master Sheet.');
     const sandboxJid = state.settings.CONTROL_GROUP_JID;
     const binding = isTest ? { ...baseBinding, groupJid: sandboxJid, groupName: 'WA Test Sandbox' } : baseBinding;
 
     const run = async () => {
-      await sendText(chatId, `Preparing Gita poll (${esc(targetDate)})...`);
+      const prog = await reply(`Preparing Gita poll (${esc(targetDate)})...`);
       const fourth = await generateTauntOption(sessionOverride || 'Today');
       const res = await gita.dispatchGitaPoll({
         sendPoll: waBridge.sendPoll,
-        sendControlMsg: (t) => sendText(chatId, esc(t)),
+        sendControlMsg: (t) => reply(esc(t)),
         binding,
         targetDate,
         sessionOverride: sessionOverride || undefined,
@@ -400,22 +575,21 @@ ${RENDER_EXTERNAL_URL}/qr`);
         force: true,
         isTest,
       });
-      if (res.status === 'SENT') {
-        await sendText(chatId, `Sent Gita poll (<b>${esc(res.dateStr)}</b> — ${esc(res.sessionName || 'Session')}) to <b>${esc(binding.groupName)}</b>.`);
-      } else {
-        await sendText(chatId, `Poll result: <b>${esc(res.status)}</b>`);
-      }
+      const doneMsg = res.status === 'SENT'
+        ? `Sent Gita poll (<b>${esc(res.dateStr)}</b> — ${esc(res.sessionName || 'Session')}) to <b>${esc(binding.groupName)}</b>.`
+        : `Poll result: <b>${esc(res.status)}</b>`;
+      return prog?.result?.message_id ? editText(chatId, prog.result.message_id, doneMsg) : reply(doneMsg);
     };
 
     if (isTest) return run();
-    return registerConfirm(chatId, `Confirm sending <b>LIVE Gita Poll</b> for <b>${esc(targetDate)}</b> to <b>${esc(binding.groupName)}</b>?`, run);
+    return registerConfirm(chatId, `Confirm sending <b>LIVE Gita Poll</b> for <b>${esc(targetDate)}</b> to <b>${esc(binding.groupName)}</b>?`, run, threadId);
   }
 
   if (cmd === '/daily' || cmd === '/weekly') {
     const isTest = args[0]?.toLowerCase() === 'test';
     const targetDate = (isTest ? args[1] : args[0]) || undefined;
     const binding = state.bindings.find((b) => b.bindKey === 'gita_attendance');
-    if (!binding) return sendText(chatId, 'No <code>gita_attendance</code> binding found.');
+    if (!binding) return reply('No <code>gita_attendance</code> binding found.');
     const targetJid = isTest ? state.settings.CONTROL_GROUP_JID : binding.groupJid;
     const targetName = isTest ? 'WA Test Sandbox' : (binding.groupName || binding.groupJid);
 
@@ -423,13 +597,13 @@ ${RENDER_EXTERNAL_URL}/qr`);
       const res = cmd === '/daily'
         ? await gita.buildDailyReport(binding, targetDate)
         : await gita.buildWeeklyReport(binding, targetDate);
-      if (!res.text) return sendText(chatId, `Could not build report: ${esc(res.error || 'No data')}`);
+      if (!res.text) return reply(`Could not build report: ${esc(res.error || 'No data')}`);
       await waBridge.sendGroupText(targetJid, res.text);
-      await sendText(chatId, `Sent ${cmd.slice(1)} report to <b>${esc(targetName)}</b>.`);
+      await reply(`Sent ${cmd.slice(1)} report to <b>${esc(targetName)}</b>.`);
     };
 
     if (isTest) return run();
-    return registerConfirm(chatId, `Confirm sending <b>LIVE ${cmd.slice(1)} report</b> to <b>${esc(targetName)}</b>?`, run);
+    return registerConfirm(chatId, `Confirm sending <b>LIVE ${cmd.slice(1)} report</b> to <b>${esc(targetName)}</b>?`, run, threadId);
   }
 
   if (cmd === '/study' || cmd === '/vidya') {
@@ -439,7 +613,7 @@ ${RENDER_EXTERNAL_URL}/qr`);
     const bindings = isTest
       ? [{ groupJid: state.settings.CONTROL_GROUP_JID, groupName: 'WA Test Sandbox' }]
       : state.bindings.filter((b) => (b.bindKey === key || b.category === key) && b.groupJid);
-    if (!bindings.length) return sendText(chatId, `No group bound for <code>${key}</code>.`);
+    if (!bindings.length) return reply(`No group bound for <code>${key}</code>.`);
 
     const run = async () => {
       for (const b of bindings) {
@@ -449,14 +623,14 @@ ${RENDER_EXTERNAL_URL}/qr`);
           await waBridge.sendPoll(b.groupJid, dailyPosts.buildVidyaPollPayload(targetDate));
         }
       }
-      await sendText(chatId, `Dispatched <b>${cmd.slice(1)}</b> to ${bindings.length} group(s).`);
+      await reply(`Dispatched <b>${cmd.slice(1)}</b> to ${bindings.length} group(s).`);
     };
 
     if (isTest) return run();
-    return registerConfirm(chatId, `Confirm sending <b>LIVE ${cmd.slice(1)}</b> to <b>${bindings.length}</b> bound group(s)?`, run);
+    return registerConfirm(chatId, `Confirm sending <b>LIVE ${cmd.slice(1)}</b> to <b>${bindings.length}</b> bound group(s)?`, run, threadId);
   }
 
-  return sendText(chatId, `Unknown command <code>${esc(cmd)}</code>. Send /help to see available commands.`);
+  return reply(`Unknown command <code>${esc(cmd)}</code>. Send /help to see available commands.`);
 }
 
 async function handleCallback(cb) {
@@ -482,7 +656,7 @@ async function handleCallback(cb) {
     await entry.fn();
   } catch (e) {
     console.error('[TG Action Error]', e);
-    await sendText(chatId, `Error: <code>${esc(e.message)}</code>`);
+    await sendText(chatId, `Error: <code>${esc(e.message)}</code>`, null, cb.message?.message_thread_id);
   }
 }
 
@@ -502,10 +676,12 @@ async function pollLoop() {
           } else if (u.message?.text) {
             const fromId = u.message.from?.id;
             const chatId = u.message.chat?.id;
+            const threadId = u.message.message_thread_id || null;
             if (!isAdmin(fromId)) continue;
-            await handleCommand(chatId, u.message.text).catch((e) => {
+            if (u.message.chat?.type !== 'private' && !u.message.text.trim().startsWith('/')) continue;
+            await handleCommand(chatId, u.message.text, threadId).catch((e) => {
               console.error('[TG Cmd Error]', e);
-              sendText(chatId, `Error: <code>${esc(e.message)}</code>`).catch(() => {});
+              sendText(chatId, `Error: <code>${esc(e.message)}</code>`, null, threadId).catch(() => {});
             });
           }
         }
@@ -536,6 +712,7 @@ module.exports = {
   startTelegram,
   stopTelegram,
   sendAdminAlert,
+  sendTopicAlert,
+  proposeCallerReassignment,
   isTelegramConfigured,
 };
-
