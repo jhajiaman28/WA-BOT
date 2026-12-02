@@ -692,7 +692,12 @@ async function assignCallsToSingleCaller({ callerQuery, count = null, sendGroupM
     eligible.push({ rowIndex: i, row: r, priority: prio });
   }
 
-  eligible.sort((a, b) => a.priority - b.priority || contactSortName(a.row[1]).localeCompare(contactSortName(b.row[1])));
+  const cgSingle = getCallerGender(caller.name);
+  eligible.sort((a, b) =>
+    a.priority - b.priority
+    || genderPreferenceRank(cgSingle, inferContactGender(a.row[1])) - genderPreferenceRank(cgSingle, inferContactGender(b.row[1]))
+    || contactSortName(a.row[1]).localeCompare(contactSortName(b.row[1]))
+  );
   const picked = eligible.slice(0, needed);
   if (!picked.length) {
     if (sendNotice && reason === 'manual') await sendNotice(`No eligible unassigned contacts left for ${caller.name}.`);
@@ -882,12 +887,7 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice, targetDateOb
     return;
   }
 
-  const cgSingle = getCallerGender(caller.name);
-  eligible.sort((a, b) =>
-    a.priority - b.priority
-    || genderPreferenceRank(cgSingle, inferContactGender(a.row[1])) - genderPreferenceRank(cgSingle, inferContactGender(b.row[1]))
-    || contactSortName(a.row[1]).localeCompare(contactSortName(b.row[1]))
-  );
+  eligible.sort((a, b) => a.priority - b.priority || contactSortName(a.row[1]).localeCompare(contactSortName(b.row[1])));
 
   const assignedByCaller = new Map(availableCallers.map((c) => [c.name, []]));
   const remainingQueue = [];
@@ -951,6 +951,7 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice, targetDateOb
   for (const c of availableCallers) {
     const list = assignedByCaller.get(c.name) || [];
     if (!list.length) continue;
+    list.sort((a, b) => contactSortName(a.row[1]).localeCompare(contactSortName(b.row[1])));
     callerSeq++;
     if (c.phone10) mentions.push(`91${c.phone10}@s.whatsapp.net`);
     const tagPart = c.phone10 ? ` (@91${c.phone10})` : '';
