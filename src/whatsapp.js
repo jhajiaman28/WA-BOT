@@ -480,6 +480,28 @@ async function startWhatsApp({ manual = false } = {}) {
           const pu = msg.message.pollUpdateMessage;
           const pollId = pu.pollCreationMessageKey?.id;
 
+          if (pollId && pollId === state.settings.OUTREACH_AVAIL_POLL_ID && state.settings.OUTREACH_AVAIL_POLL_SECRET) {
+            let savedOpts = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+            try {
+              const parsed = JSON.parse(state.settings.OUTREACH_AVAIL_OPTIONS || '[]');
+              if (Array.isArray(parsed) && parsed.length) savedOpts = parsed;
+            } catch {}
+            const fakePoll = { secret: state.settings.OUTREACH_AVAIL_POLL_SECRET, options: savedOpts };
+            const { decrypted, voterJid } = tryDecryptVote(pu, msg, fakePoll);
+            const selectedHashes = (decrypted?.selectedOptions || []).map((b) => Buffer.from(b).toString('hex'));
+            const pickedDays = savedOpts.filter((opt) =>
+              selectedHashes.includes(crypto.createHash('sha256').update(opt).digest('hex'))
+            );
+            await outreachMaster.handleAvailabilityVote({
+              voterJid,
+              pushName: msg.pushName || '',
+              selectedOptions: pickedDays,
+              sendGroupMentionText,
+              sendNotice: (t) => telegram.sendTopicAlert('outreach', t),
+            });
+            continue;
+          }
+
           const poll = state.activePolls.get(pollId);
           if (poll && poll.secret) {
             const { decrypted, voterJid } = tryDecryptVote(pu, msg, poll);
@@ -588,7 +610,7 @@ async function startWhatsApp({ manual = false } = {}) {
               const pickedDays = agg.filter((a) =>
                 a.voters.some((v) => v === voterJid || (voterPhone && normalizePhone(v) === voterPhone))
               ).map((a) => a.name);
-              if (pickedDays.length) {
+              {
                 await outreachMaster.handleAvailabilityVote({ voterJid, pushName: '', selectedOptions: pickedDays, sendGroupMentionText, sendNotice: (t) => telegram.sendTopicAlert('outreach', t) });
               }
             }

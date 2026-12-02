@@ -201,7 +201,7 @@ async function getEventBreakdown() {
   for (const r of rows) {
     const row = Array.from({ length: 16 }, (_, i) => (r[i] || '').trim());
     if (row[6].toLowerCase() === 'exited') continue;
-    const ev = row[5] || '(Blank)';
+    const ev = shortEventLabel(row[5]);
     const cur = stats.get(ev) || { total: 0, notCalled: 0, recall: 0, done: 0, pendingReview: 0 };
     cur.total++;
     const status = row[10] || 'Not Called';
@@ -513,7 +513,10 @@ async function sendWeeklyAvailabilityPoll({ sendPoll, sendNotice }) {
   };
   const sent = await sendPoll(callersJid, payload);
   if (sent?.key?.id) {
+    const secretBuf = sent.message?.messageContextInfo?.messageSecret;
+    const secretB64 = secretBuf ? Buffer.from(secretBuf).toString('base64') : '';
     await saveSetting('OUTREACH_AVAIL_POLL_ID', sent.key.id, 'Active weekly caller availability poll');
+    await saveSetting('OUTREACH_AVAIL_POLL_SECRET', secretB64, 'Message secret for decrypting availability poll votes');
     await saveSetting('OUTREACH_AVAIL_OPTIONS', JSON.stringify(options), 'Dated options for active availability poll');
     await saveSetting('OUTREACH_AVAIL_VOTES', '{}', 'JSON map of caller JID to voted days');
     if (sendNotice) await sendNotice(`Posted Weekly Call Availability Poll (${options[0]} -> ${options[options.length - 1]}).`);
@@ -626,8 +629,13 @@ async function handleAvailabilityVote({ voterJid, pushName, selectedOptions, sen
     if (mapped) resolved = mapped;
   }
   const p10 = last10(resolved);
-  const days = selectedOptions || [];
-  votes[p10 || voterJid] = { name: pushName || p10, days };
+  const days = (selectedOptions || []).filter((d) => d && d !== '__UNVOTE__');
+  const key = p10 || voterJid;
+  if (days.length) {
+    votes[key] = { name: pushName || p10 || key, days };
+  } else {
+    delete votes[key];
+  }
   await saveSetting('OUTREACH_AVAIL_VOTES', JSON.stringify(votes), 'JSON map of caller JID to voted days');
 
   // If voted available for TODAY after 10:05 AM, dynamically allot their calls
@@ -644,9 +652,9 @@ async function handleAvailabilityVote({ voterJid, pushName, selectedOptions, sen
   }
 }
 
-function parseRosterWithStatus(rosterRows) {
-  const todayName = DAYS_OF_WEEK[getISTNow().getDay()];
-  const todayNum = parseDateComparable(formatISTDate());
+function parseRosterWithStatus(rosterRows, targetDateObj = getISTNow()) {
+  const todayName = DAYS_OF_WEEK[targetDateObj.getDay()];
+  const todayNum = parseDateComparable(formatISTDate(targetDateObj));
   let votes = {};
   try { votes = JSON.parse(state.settings.OUTREACH_AVAIL_VOTES || '{}'); } catch {}
   const leaveMap = getLeaveMap();
@@ -667,7 +675,7 @@ function parseRosterWithStatus(rosterRows) {
       const leaveDaysLeft = onLeave ? Math.max(1, daysUntilDate(leaveUntil)) : 0;
 
       const vote = votes[phone10] || voteEntries.find(([, val]) => (val.name || '').toLowerCase() === name.toLowerCase())?.[1];
-      const votedToday = Boolean(vote && matchesTodayOption(vote.days, getISTNow()));
+      const votedToday = Boolean(vote && matchesTodayOption(vote.days, targetDateObj));
       // Only allot to callers who voted available for today (explicit poll vote overrides leave)
       const availableToday = votedToday;
 
@@ -675,11 +683,11 @@ function parseRosterWithStatus(rosterRows) {
     });
 }
 
-function getAvailableCallersToday(rosterRows) {
-  return parseRosterWithStatus(rosterRows).filter((c) => c.availableToday);
+function getAvailableCallersToday(rosterRows, targetDateObj = getISTNow()) {
+  return parseRosterWithStatus(rosterRows, targetDateObj).filter((c) => c.availableToday);
 }
 
-async function assignDailyCalls({ sendGroupMentionText, sendNotice }) {
+async function assignDailyCalls({ sendGroupMentionText, sendNotice, targetDateObj = null }) {
   const masterId = getOutreachSheetId();
   const dashId = getDashboardSheetId();
   const [masterRowsRaw, rosterRows] = await Promise.all([
@@ -692,13 +700,22 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice }) {
     return;
   }
 
-  const availableCallers = getAvailableCallersToday(rosterRows);
+  const refDate = targetDateObj || getISTNow();
+  const availableCallers = getAvailableCallersToday(rosterRows, refDate);
   if (!availableCallers.length) {
-    if (sendNotice) await sendNotice('No callers marked available for today—skipping daily assignment.');
+    let votes = {};
+    try { votes = JSON.parse(state.settings.OUTREACH_AVAIL_VOTES || '{}'); } catch {}
+    const summary = Object.entries(votes)
+      .filter(([, v]) => Array.isArray(v?.days) && v.days.length)
+      .map(([k, v]) => `• ${v.name || k}: ${v.days.join(', ')}`);
+    const extra = summary.length
+      ? `\n\nRecorded poll votes:\n${summary.join('\n')}\n\nTip: If today isn't in the poll, use /o_assign tomorrow`
+      : '\n\nNo poll votes recorded yet. Use /o_give <Name> <count> to allot manually.';
+    if (sendNotice) await sendNotice(`No callers marked available for ${formatOptionDate(refDate)}.${extra}`);
     return;
   }
 
-  const todayStr = formatISTDate();
+  const todayStr = formatISTDate(refDate);
   const todayNum = parseDateComparable(todayStr);
   const focusMode = (state.settings.OUTREACH_FOCUS_MODE || '').toLowerCase();
   const focusRaw = (state.settings.OUTREACH_FOCUS_EVENT || '').toLowerCase();
@@ -781,11 +798,14 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice }) {
   const summaryParts = [];
   const mentions = [];
 
+  let callerSeq = 0;
   for (const c of availableCallers) {
     const list = assignedByCaller.get(c.name) || [];
     if (!list.length) continue;
+    callerSeq++;
     if (c.phone10) mentions.push(`91${c.phone10}@s.whatsapp.net`);
-    summaryParts.push(`${c.phone10 ? `@91${c.phone10}` : c.name} (${list.length})`);
+    const tagPart = c.phone10 ? ` (@91${c.phone10})` : '';
+    summaryParts.push(`${callerSeq}. *${c.name}*${tagPart} — ${list.length} calls`);
     list.forEach((item, idx) => {
       const r = item.row;
       const shortEv = shortEventLabel(r[5]);

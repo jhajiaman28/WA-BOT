@@ -306,7 +306,7 @@ async function handleOutreachSubcommand(chatId, args, threadId) {
       '<b>Outreach Events &amp; Sources</b>',
       `Focus: <b>${esc(info.focusMode.toUpperCase())}</b>${info.focusEvent ? ` — <code>${esc(info.focusEvent)}</code>` : ''}${info.targetDate ? ` (Target: ${esc(info.targetDate)})` : ''}`,
       `Default Daily Cap: <b>${info.dailyCap}</b> | Pending Review: <b>${info.totalPendingReview}</b>\n`,
-      ...info.events.map(([ev, s]) => `• <b>${esc(ev)}</b>: ${s.total} total (${s.notCalled} new, ${s.recall} recall, ${s.pendingReview} unreviewed)`),
+      ...info.events.map(([ev, s], i) => `${i + 1}. <b>${esc(ev)}</b> — ${s.total} total (${s.notCalled} new, ${s.recall} recall, ${s.pendingReview} unreviewed)`),
     ];
     return prog?.result?.message_id ? editText(chatId, prog.result.message_id, lines.join('\n')) : reply(lines.join('\n'));
   }
@@ -414,13 +414,18 @@ async function handleOutreachSubcommand(chatId, args, threadId) {
   }
 
   if (sub === 'assign') {
+    const arg = (rest[0] || '').toLowerCase();
+    const isTomorrow = arg === 'tomorrow' || arg === 'tom';
+    const targetDateObj = isTomorrow ? new Date(require('./config').getISTNow().getTime() + 86400000) : null;
+    const label = isTomorrow ? 'Tomorrow' : 'Today';
     return registerConfirm(
       chatId,
-      'Confirm running <b>Daily Outreach Call Assignment</b> and posting assignments to the Callers WhatsApp group?',
+      `Confirm running <b>Outreach Call Assignment (${label})</b> and posting assignments to the Callers WhatsApp group?`,
       async () => {
         await outreachMaster.assignDailyCalls({
           sendGroupMentionText: waBridge.sendGroupMentionText || waBridge.sendGroupText,
           sendNotice: (m) => reply(esc(m)),
+          targetDateObj,
         });
       },
       threadId
