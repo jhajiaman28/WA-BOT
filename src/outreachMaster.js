@@ -18,6 +18,14 @@ const MASTER_HEADERS = [
   'Member_Status', 'Role', 'College / Institute', 'Assigned_Caller', 'Call_Status',
   'Response', 'Activity_Interest', 'Next_FollowUp_Date', 'Notes & TG_Log', 'Admin_Review',
 ];
+const HISTORY_HEADERS = [
+  'Date', 'Caller', 'Contact Name', 'Phone', 'Event / Source',
+  'Call_Status', 'Response', 'Activity_Interest', 'Notes',
+];
+const LEADERBOARD_HEADERS = [
+  'Caller_Name', 'Available_Days_This_Week', 'Total_Assigned', 'Calls_Completed',
+  'Missed_Calls', 'Completion_%', 'Positive_Responses', 'Last_Updated',
+];
 const TODAY_HEADERS = [
   'Caller', 'S. No.', 'Contact Name', 'Phone', 'Event',
   'Role / College', 'Response', 'Status',
@@ -1079,10 +1087,11 @@ async function executeReassignment({ callerName, sendGroupMentionText, sendNotic
 async function syncFormResponsesAndReport({ sendNotice, sendReport = false, sendForward = null }) {
   const masterId = getOutreachSheetId();
   const dashId = getDashboardSheetId();
-  const [formRows, masterRowsRaw, todaysRows] = await Promise.all([
+  const [formRows, masterRowsRaw, todaysRows, rosterRows] = await Promise.all([
     google.getRows(masterId, 'Form Responses 1!A2:J').catch(() => []),
     google.getRows(masterId, 'Master_Outreach!A2:P').catch(() => []),
     google.getRows(dashId, "Todays Calls!A2:H").catch(() => []),
+    google.getRows(masterId, 'Callers_Roster!A2:G').catch(() => []),
   ]);
 
   const masterRows = masterRowsRaw.map((row) => Array.from({ length: 16 }, (_, idx) => (row[idx] || '').trim()));
@@ -1163,6 +1172,65 @@ async function syncFormResponsesAndReport({ sendNotice, sendReport = false, send
   }
   if (todaysUpdated > 0) {
     await google.rewriteTab(dashId, "Todays Calls", TODAY_HEADERS, normalizedToday, 'USER_ENTERED');
+  }
+
+  // Sync Call_History_Feed (powers My_Calls_Log filter) and Leaderboard & Attendance on Dashboard
+  const historyRows = formRows
+    .filter((f) => (f[1] || '').trim() || (f[2] || '').trim() || last10(f[3] || ''))
+    .map((f) => [
+      (f[9] || '').trim() || String(f[0] || '').trim().split(/\s+/)[0] || todayStr,
+      (f[1] || '').trim(),
+      (f[2] || '').trim(),
+      formatDialablePhone(f[3] || ''),
+      (f[4] || '').trim(),
+      (f[5] || '').trim(),
+      (f[6] || '').trim(),
+      (f[7] || '').trim(),
+      (f[8] || '').trim(),
+    ]);
+  await google.rewriteTab(dashId, 'Call_History_Feed', HISTORY_HEADERS, historyRows).catch(() => {});
+
+  const activeRoster = parseRosterWithStatus(rosterRows);
+  if (activeRoster.length) {
+    let votes = {};
+    try { votes = JSON.parse(state.settings.OUTREACH_AVAIL_VOTES || '{}'); } catch {}
+    const voteEntries = Object.entries(votes).filter(([, val]) => Array.isArray(val?.days) && val.days.length > 0);
+
+    const lbRows = activeRoster.map((c, idx) => {
+      const rowNum = idx + 2;
+      const cn = c.name.toLowerCase();
+      const vObj = votes[c.phone10] || voteEntries.find(([, val]) => {
+        const vn = (val.name || '').toLowerCase().trim();
+        return vn === cn || vn.startsWith(cn + ' ') || cn.startsWith(vn + ' ');
+      })?.[1];
+      const availDays = Array.isArray(vObj?.days) ? vObj.days.length : 0;
+      const completed = historyRows.filter((h) => h[1].toLowerCase() === cn).length;
+      const pendingToday = normalizedToday.filter((t) => t[0].toLowerCase() === cn && !(t[7] || '').includes('Done')).length;
+      const totalAssigned = completed + pendingToday;
+      const positive = historyRows.filter((h) => h[1].toLowerCase() === cn && /positive/i.test(h[6] || '')).length;
+      return [
+        c.name,
+        String(availDays),
+        String(totalAssigned),
+        String(completed),
+        String(pendingToday),
+        `=IF(C${rowNum}>0, D${rowNum}/C${rowNum}, 0)`,
+        String(positive),
+        todayStr,
+      ];
+    });
+    const lastRow = activeRoster.length + 1;
+    lbRows.push([
+      'Total',
+      `=SUM(B2:B${lastRow})`,
+      `=SUM(C2:C${lastRow})`,
+      `=SUM(D2:D${lastRow})`,
+      `=SUM(E2:E${lastRow})`,
+      `=IF(C${lastRow + 1}>0, D${lastRow + 1}/C${lastRow + 1}, 0)`,
+      `=SUM(G2:G${lastRow})`,
+      '-',
+    ]);
+    await google.rewriteTab(dashId, 'Leaderboard & Attendance', LEADERBOARD_HEADERS, lbRows, 'USER_ENTERED').catch(() => {});
   }
 
   const pendingAdminReview = masterRows.filter(
