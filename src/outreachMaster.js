@@ -544,10 +544,12 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice }) {
     if (!isNew && !isAdminRecall) continue;
 
     const hay = `${r[3]} ${r[4]} ${r[5]}`.toLowerCase();
-    const matchesFocus = Boolean(focusKeywords.length && focusKeywords.some((k) => hay.includes(k)));
+    const matchIdx = focusKeywords.length ? focusKeywords.findIndex((k) => hay.includes(k)) : -1;
+    const matchesFocus = matchIdx >= 0;
     if (focusMode === 'sole' && focusKeywords.length && !matchesFocus) continue;
 
-    eligible.push({ rowIndex: i, row: r, priority: matchesFocus ? 0 : (isAdminRecall ? 1 : 2) });
+    const prio = matchesFocus ? matchIdx : (isAdminRecall ? focusKeywords.length + 1 : focusKeywords.length + 2);
+    eligible.push({ rowIndex: i, row: r, priority: prio });
   }
 
   if (!eligible.length) {

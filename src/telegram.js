@@ -221,52 +221,48 @@ async function proposeCallerReassignment(proposal) {
 }
 
 const OUTREACH_HELP = `📞 <b>Outreach &amp; Callers Menu</b>
-<i>Run inside your Outreach topic (or here to inspect)</i>
+<i>Tap any command below (or run in your Outreach topic)</i>
 
 <b>📊 Overview &amp; Focus</b>
-• <code>/outreach events</code> — Event counts &amp; active focus
-• <code>/outreach focus sole ev1, ev2</code> — Focus solely on event(s)
-• <code>/outreach focus priority ev1</code> — Prioritize event(s)
-• <code>/outreach focus clear</code> — Reset focus to all events
-• <code>/outreach cap 5</code> — Set default daily calls/caller
+/o_events — Event counts &amp; active focus
+/o_focus — Set focus <i>(e.g. /o_focus priority Sanjay Van, ReadSpace)</i>
+/o_cap — Set daily calls/caller <i>(e.g. /o_cap 5)</i>
 
 <b>👥 Callers &amp; Daily Flow</b>
-• <code>/outreach poll</code> — Post weekly availability poll
-• <code>/outreach assign</code> — Assign Today's Calls
-• <code>/outreach off Name 3</code> — Mark caller on leave (days)
-• <code>/outreach on Name</code> — Mark caller available again
+/o_poll — Post weekly availability poll
+/o_assign — Assign Today's Calls
+/o_off — Mark caller on leave <i>(e.g. /o_off Amit 3)</i>
+/o_on — Mark caller available again <i>(e.g. /o_on Amit)</i>
 
 <b>📑 Sync, Reports &amp; PDF Export</b>
-• <code>/outreach sync</code> — Sync Master Outreach Sheet
-• <code>/outreach report</code> — Sync Form &amp; view daily report
-• <code>/outreach export interested [event]</code> — Shareable PDF
-  <i>(Filters: interested, not_interested, recall, unclear, all)</i>
-• <code>/outreach forward 98XXXXXXXX</code> — Auto-forward 9:45 PM report
-• <code>/outreach clean [group|all]</code> — Archive exited rows`;
+/o_sync — Sync Master Outreach Sheet
+/o_report — Sync Form &amp; view daily report
+/o_export — Download Interested PDF <i>(or /o_export recall [event])</i>
+/o_forward — Auto-forward 9:45 PM report <i>(e.g. /o_forward 98XXXXXXXX)</i>
+/o_clean — Archive exited rows`;
 
 const QUIZ_HELP = `📚 <b>Poll Preparation Menu</b>
-<i>No # needed on Telegram — just type /quiz &lt;cmd&gt;</i>
+<i>Tap any command below (no # needed)</i>
 
 <b>📋 Queue &amp; Review</b>
-• <code>/quiz status</code> — Pipeline health &amp; queue summary
-• <code>/quiz calendar</code> — 7–14 day quiz schedule
-• <code>/quiz preview P-01</code> — Preview morning &amp; evening blocks
-• <code>/quiz contrib</code> — Today's post selections &amp; duplicates
-• <code>/quiz pending_ai</code> — Posts waiting for AI prep
+/q_status — Pipeline health &amp; queue summary
+/q_calendar — 7–14 day quiz schedule
+/q_preview — Preview post <i>(e.g. /q_preview P-01)</i>
+/q_contrib — Today's post selections &amp; duplicates
+/q_pending — Posts waiting for AI prep
 
 <b>⚙️ Actions &amp; Schedule</b>
-• <code>/quiz save_quiz P-01</code> — Validate &amp; queue post
-• <code>/quiz promote P-01 [DD/MM/YY]</code> — Move Spare to schedule
-• <code>/quiz swap P-01</code> — Emergency pre-dispatch swap
-• <code>/quiz autopick P-01 on</code> — Toggle Auto-Pick tag
-• <code>/quiz event_pause on [days]</code> — Pause &amp; shift schedule
-• <code>/quiz pdf</code> — Generate weekly result PDF
-• <code>/quiz sync</code> | <code>/quiz backup</code>`;
+/q_save — Validate &amp; queue post <i>(e.g. /q_save P-01)</i>
+/q_promote — Move Spare to schedule <i>(e.g. /q_promote P-01)</i>
+/q_swap — Emergency swap <i>(e.g. /q_swap P-01)</i>
+/q_pdf — Generate weekly result PDF
+/q_sync — Reload Poll Master Sheet
+/q_backup — Snapshot queue in Sheet`;
 
 const TG_HELP = `🤖 <b>WA-BOT v2 — Control Plane</b>
 
 <b>📌 Daily Polls &amp; Attendance</b>
-/gita — Gita Attendance poll <i>(add <code>test</code> for sandbox)</i>
+/gita — Gita Attendance poll <i>(add test for sandbox)</i>
 /session — Override tonight's Gita session name
 /daily — Daily attendance report
 /weekly — Weekly attendance report
@@ -275,8 +271,8 @@ const TG_HELP = `🤖 <b>WA-BOT v2 — Control Plane</b>
 /reminders — Inactive-member reminder check
 
 <b>📞 Outreach &amp; 📚 Poll Prep</b>
-/outreach — Open Outreach &amp; Callers menu
-/quiz — Open Poll Preparation menu <i>(no # needed)</i>
+/outreach — Open clickable Outreach menu
+/quiz — Open clickable Poll Prep menu
 
 <b>📡 Groups &amp; System</b>
 /status — Live WhatsApp, DB &amp; LID health
@@ -657,6 +653,29 @@ async function handleCommand(chatId, rawText, threadId = null) {
 
   if (cmd === '/outreach') {
     return handleOutreachSubcommand(chatId, args, threadId);
+  }
+
+  if (cmd.startsWith('/o_')) {
+    const sub = cmd.slice(3);
+    return handleOutreachSubcommand(chatId, [sub, ...args], threadId);
+  }
+
+  if (cmd.startsWith('/q_')) {
+    const qAliasMap = {
+      status: '#status',
+      calendar: '#calendar',
+      preview: '#preview',
+      contrib: '#contrib',
+      pending: '#pending_ai',
+      save: '#save_quiz',
+      promote: '#promote',
+      swap: '#swap',
+      pdf: '#pdf',
+      sync: '#sync',
+      backup: '#backup',
+    };
+    const mapped = qAliasMap[cmd.slice(3)] || `#${cmd.slice(3)}`;
+    return handleCommand(chatId, `/quiz ${mapped} ${args.join(' ')}`.trim(), threadId);
   }
 
   if (cmd === '/session') {
