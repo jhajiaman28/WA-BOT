@@ -129,18 +129,26 @@ async function setCallerLeave({ name, days = 0 }) {
 }
 
 function getRestrictedKeywords() {
-  const raw = state.settings.OUTREACH_RESTRICTED_EVENTS || 'Medicos';
+  const raw = state.settings.OUTREACH_RESTRICTED_EVENTS || 'U2, Medicos, Sunday Ragging, Utsarg';
   return raw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
 }
 
-function callerCanTakeContact(caller, row) {
+function isRestrictedContact(row) {
+  const hay = `${row[3] || ''} ${row[4] || ''} ${row[5] || ''}`.toLowerCase();
+  return getRestrictedKeywords().some((k) => hay.includes(k));
+}
+
+function callerMatchesPriorityEvent(caller, row) {
   const hay = `${row[3] || ''} ${row[4] || ''} ${row[5] || ''}`.toLowerCase();
   const allowed = (caller.allowedEvents || []).filter(Boolean);
-  if (allowed.length) {
-    return allowed.some((k) => hay.includes(k));
+  return allowed.length > 0 && allowed.some((k) => hay.includes(k));
+}
+
+function callerCanTakeContact(caller, row) {
+  if (isRestrictedContact(row)) {
+    return callerMatchesPriorityEvent(caller, row);
   }
-  const restricted = getRestrictedKeywords();
-  return !restricted.some((k) => hay.includes(k));
+  return true;
 }
 
 async function setEventFocus({ mode = 'clear', keyword = '', targetDate = '' }) {
@@ -291,8 +299,17 @@ async function syncMasterOutreach({ forceDir = false, sendNotice = null }) {
   const groupCounts = new Map();
   const liveGroupPhones = new Map();
 
+  const sheetCache = new Map();
   for (const tg of activeGroups) {
-    const gRows = await google.getRows(tg.sheetId, 'Current_Members!A2:B').catch(() => []);
+    if (!sheetCache.has(tg.sheetId)) {
+      const raw = await google.getRows(tg.sheetId, 'Current_Members!A2:C').catch(() => []);
+      sheetCache.set(tg.sheetId, raw);
+    }
+    const allSheetRows = sheetCache.get(tg.sheetId) || [];
+    // Support unified 6-col format (Group_Name, Name, Phone_or_ID) and legacy 5-col format (Name, Phone_or_ID)
+    const gRows = allSheetRows
+      .filter((r) => !r[2] || (r[0] || '').trim() === tg.groupName)
+      .map((r) => (r[2] ? [r[1], r[2]] : [r[0], r[1]]));
     const pSet = new Set();
     for (const [gName, gId] of gRows) {
       if (!gId || String(gId).includes('@lid') || gId === 'Pending Phone') continue;
@@ -556,14 +573,23 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice }) {
     }
   }
 
+  const restrictedFirst = [
+    ...remainingQueue.filter((item) => isRestrictedContact(item.row)),
+    ...remainingQueue.filter((item) => !isRestrictedContact(item.row)),
+  ];
   let ptr = 0;
-  for (const item of remainingQueue) {
+  for (const item of restrictedFirst) {
+    const restricted = isRestrictedContact(item.row);
+    const pool = restricted
+      ? availableCallers.filter((c) => callerMatchesPriorityEvent(c, item.row))
+      : availableCallers;
+    if (!pool.length) continue;
     let attempts = 0;
-    while (attempts < availableCallers.length) {
-      const c = availableCallers[ptr % availableCallers.length];
+    while (attempts < pool.length) {
+      const c = pool[ptr % pool.length];
       ptr++;
       attempts++;
-      if (assignedByCaller.get(c.name).length < c.cap && callerCanTakeContact(c, item.row)) {
+      if (assignedByCaller.get(c.name).length < c.cap) {
         item.row[9] = c.name;
         assignedByCaller.get(c.name).push(item);
         break;

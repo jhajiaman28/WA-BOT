@@ -96,14 +96,76 @@ function checkWrongTopic(chatId, threadId, expectedTopic) {
 }
 
 async function sendTopicAlert(topic, text, replyMarkup = null) {
-  if (!isTelegramConfigured()) return;
+  if (!isTelegramConfigured()) return null;
   const target = getTopicTarget(topic);
   if (target) {
-    await sendText(target.chatId, text, replyMarkup, target.threadId).catch(() => {});
-    return;
+    return sendText(target.chatId, text, replyMarkup, target.threadId).catch(() => null);
   }
   const primaryAdmin = TELEGRAM_ADMIN_IDS[0];
-  if (primaryAdmin) await sendText(primaryAdmin, text, replyMarkup).catch(() => {});
+  if (primaryAdmin) return sendText(primaryAdmin, text, replyMarkup).catch(() => null);
+  return null;
+}
+
+async function sendGitaSessionCheck(binding) {
+  const today = formatISTDate();
+  if (state.dailySentFlags.has(`${binding.bindKey}:${today}`)) return;
+  const rows = await google.getRows(binding.targetSheetId, `${binding.targetTab}!A1:E`).catch(() => []);
+  let session = '';
+  let rowNum = null;
+  for (let r = 2; r < rows.length; r++) {
+    if ((rows[r]?.[1] || '').trim() === today) {
+      rowNum = r + 1;
+      session = (rows[r]?.[3] || '').trim();
+      break;
+    }
+  }
+  const sent = await sendTopicAlert(
+    'gita',
+    `⏰ <b>9:00 PM Gita Session Check (${esc(today)})</b>
+Session in sheet: <b>${esc(session || '(Blank in sheet)')}</b>
+
+↩️ <b>Reply to this message</b> with a new session name to override, <code>OK</code> to confirm, or <code>Cancel</code> to skip tonight's poll.
+<i>(Or use <code>/session New Name</code> anytime before 10:00 PM.)</i>`
+  );
+  if (sent?.result?.message_id) {
+    state.pendingPrompts.set(`tg:${sent.result.message_id}`, {
+      type: 'CONFIRM_SESSION',
+      bindKey: binding.bindKey,
+      targetDate: today,
+      sessionName: session,
+      targetSheetId: binding.targetSheetId,
+      targetTab: binding.targetTab,
+      rowNum,
+    });
+  }
+}
+
+async function handleTelegramQuoteReply(chatId, replyToMsgId, rawText, threadId = null) {
+  const key = `tg:${replyToMsgId}`;
+  const prompt = state.pendingPrompts.get(key);
+  if (!prompt) return false;
+  const txt = rawText.trim();
+  const reply = (html) => sendText(chatId, html, null, threadId);
+
+  if (prompt.type === 'CONFIRM_SESSION') {
+    state.pendingPrompts.delete(key);
+    if (/^cancel$/i.test(txt)) {
+      state.dailySentFlags.add(`${prompt.bindKey}:${prompt.targetDate}`);
+      await reply(`⏭️ Cancelled tonight's Gita poll (${esc(prompt.targetDate)}).`);
+      return true;
+    }
+    if (/^ok$/i.test(txt)) {
+      await reply(`✅ Confirmed session: <b>${esc(prompt.sessionName || "Today's Session")}</b>. Auto-sending at 10:00 PM.`);
+      return true;
+    }
+    await saveSetting(`SESSION_OVERRIDE_${prompt.targetDate}`, txt, 'Session name override');
+    if (prompt.targetSheetId && prompt.targetTab && prompt.rowNum) {
+      await google.updateRange(prompt.targetSheetId, `${prompt.targetTab}!D${prompt.rowNum}`, [[txt]], 'RAW').catch(() => {});
+    }
+    await reply(`✅ Updated tonight's session (${esc(prompt.targetDate)}) to: <b>${esc(txt)}</b>`);
+    return true;
+  }
+  return false;
 }
 
 async function sendAdminAlert(text) {
@@ -112,6 +174,13 @@ async function sendAdminAlert(text) {
 
 function esc(s = '') {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function waToTgHtml(s = '') {
+  let out = esc(s);
+  out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
+  out = out.replace(/\*([^\n*]+)\*/g, '<b>$1</b>');
+  return out;
 }
 
 function registerConfirm(chatId, summaryHtml, fn, threadId = null) {
@@ -151,41 +220,77 @@ async function proposeCallerReassignment(proposal) {
   }, threadId);
 }
 
-const OUTREACH_HELP = `<b>Outreach Subcommands (/outreach ...)</b>
-• <code>/outreach events</code> — Contact counts by Event &amp; active focus
-• <code>/outreach focus &lt;sole|priority|clear&gt; [ev1, ev2] [DD/MM/YY]</code>
-• <code>/outreach cap &lt;1-50&gt;</code> — Set default daily calls per caller
-• <code>/outreach off &lt;name&gt; &lt;days&gt;</code> | <code>on &lt;name&gt;</code> — Caller leave
+const OUTREACH_HELP = `📞 <b>Outreach &amp; Callers Menu</b>
+<i>Run inside your Outreach topic (or here to inspect)</i>
+
+<b>📊 Overview &amp; Focus</b>
+• <code>/outreach events</code> — Event counts &amp; active focus
+• <code>/outreach focus sole ev1, ev2</code> — Focus solely on event(s)
+• <code>/outreach focus priority ev1</code> — Prioritize event(s)
+• <code>/outreach focus clear</code> — Reset focus to all events
+• <code>/outreach cap 5</code> — Set default daily calls/caller
+
+<b>👥 Callers &amp; Daily Flow</b>
+• <code>/outreach poll</code> — Post weekly availability poll
+• <code>/outreach assign</code> — Assign Today's Calls
+• <code>/outreach off Name 3</code> — Mark caller on leave (days)
+• <code>/outreach on Name</code> — Mark caller available again
+
+<b>📑 Sync, Reports &amp; PDF Export</b>
 • <code>/outreach sync</code> — Sync Master Outreach Sheet
-• <code>/outreach assign</code> — Assign Today's Calls (with confirm)
-• <code>/outreach poll</code> — Post Weekly Caller Availability Poll
-• <code>/outreach report</code> — Sync Form Responses &amp; send report
-• <code>/outreach export &lt;interested|not_interested|recall|unclear|all&gt; [event]</code> — Download PDF
-• <code>/outreach clean [group|all]</code> — Move exited rows to Exit_List
-• <code>/outreach forward &lt;phone|off&gt;</code> — Forward 9:45 PM report to 1 person`;
+• <code>/outreach report</code> — Sync Form &amp; view daily report
+• <code>/outreach export interested [event]</code> — Shareable PDF
+  <i>(Filters: interested, not_interested, recall, unclear, all)</i>
+• <code>/outreach forward 98XXXXXXXX</code> — Auto-forward 9:45 PM report
+• <code>/outreach clean [group|all]</code> — Archive exited rows`;
 
-const TG_HELP = `<b>WA-BOT v2 — Telegram Control Plane</b>
+const QUIZ_HELP = `📚 <b>Poll Preparation Menu</b>
+<i>No # needed on Telegram — just type /quiz &lt;cmd&gt;</i>
 
-<b>System &amp; Safety</b>
-/status — Live health, WhatsApp, DB &amp; LID stats
-/qr | /reconnect | /reset_auth — WhatsApp login
-/sync | /sync_votes | /schedules
-/bind_topic &lt;outreach|poll|gita|system&gt;
-/pause [key] | /resume [key]
-/cancel | /kill | /wake
+<b>📋 Queue &amp; Review</b>
+• <code>/quiz status</code> — Pipeline health &amp; queue summary
+• <code>/quiz calendar</code> — 7–14 day quiz schedule
+• <code>/quiz preview P-01</code> — Preview morning &amp; evening blocks
+• <code>/quiz contrib</code> — Today's post selections &amp; duplicates
+• <code>/quiz pending_ai</code> — Posts waiting for AI prep
 
-<b>Polls, Reports &amp; Reminders</b>
-/gita [test] [DD/MM/YY] [Session]
-/daily [test] [DD/MM/YY] | /weekly [test] [DD/MM/YY]
-/study [test] [DD/MM/YY] | /vidya [test] [DD/MM/YY]
-/reminders — Run Gita non-voter reminder check
+<b>⚙️ Actions &amp; Schedule</b>
+• <code>/quiz save_quiz P-01</code> — Validate &amp; queue post
+• <code>/quiz promote P-01 [DD/MM/YY]</code> — Move Spare to schedule
+• <code>/quiz swap P-01</code> — Emergency pre-dispatch swap
+• <code>/quiz autopick P-01 on</code> — Toggle Auto-Pick tag
+• <code>/quiz event_pause on [days]</code> — Pause &amp; shift schedule
+• <code>/quiz pdf</code> — Generate weekly result PDF
+• <code>/quiz sync</code> | <code>/quiz backup</code>`;
 
-<b>Outreach &amp; Poll Prep</b>
-/outreach — View all Outreach subcommands
-/quiz — View all Poll Preparation subcommands
+const TG_HELP = `🤖 <b>WA-BOT v2 — Control Plane</b>
 
-<b>Groups &amp; Tracking</b>
-/find [keyword] | /tracked | /untrack &lt;keyword&gt;`;
+<b>📌 Daily Polls &amp; Attendance</b>
+/gita — Gita Attendance poll <i>(add <code>test</code> for sandbox)</i>
+/session — Override tonight's Gita session name
+/daily — Daily attendance report
+/weekly — Weekly attendance report
+/study — Study Tracker post
+/vidya — Vidya-Avidya poll
+/reminders — Inactive-member reminder check
+
+<b>📞 Outreach &amp; 📚 Poll Prep</b>
+/outreach — Open Outreach &amp; Callers menu
+/quiz — Open Poll Preparation menu <i>(no # needed)</i>
+
+<b>📡 Groups &amp; System</b>
+/status — Live WhatsApp, DB &amp; LID health
+/find — Search WhatsApp groups &amp; JIDs
+/tracked — View tracked groups | /untrack
+/schedules — View active crons &amp; schedules
+/sync — Reload Master Sheet | /sync_votes
+/bind_topic — Bind Telegram topic <i>(outreach|poll|gita|system)</i>
+
+<b>🛡️ Safety &amp; WhatsApp Auth</b>
+/pause | /resume — Pause or resume schedules
+/cancel — Abort active job &amp; clear prompts
+/kill | /wake — Emergency Stop / Resume
+/qr | /reconnect | /reset_auth`;
 
 async function handleOutreachSubcommand(chatId, args, threadId) {
   const reply = (html, markup = null) => sendText(chatId, html, markup, threadId);
@@ -523,16 +628,19 @@ async function handleCommand(chatId, rawText, threadId = null) {
   }
 
   if (cmd === '/quiz') {
-    const qText = args.join(' ').trim() || '#help';
-    if (qText !== '#help' && qText.toLowerCase() !== 'help') {
-      const topicErr = checkWrongTopic(chatId, threadId, 'poll');
-      if (topicErr) return reply(topicErr);
+    const rawQ = args.join(' ').trim();
+    if (!rawQ || rawQ.toLowerCase() === 'help' || rawQ.toLowerCase() === '#help') {
+      return reply(QUIZ_HELP);
     }
+    const topicErr = checkWrongTopic(chatId, threadId, 'poll');
+    if (topicErr) return reply(topicErr);
+
+    const normalizedQ = rawQ.startsWith('#') ? rawQ : `#${rawQ.replace(/^\//, '')}`;
     const pollCtrlJid = quiz.getPollControlJid?.() || state.settings.CONTROL_GROUP_JID;
     const ownerJid = `${require('./config').OWNER_PHONE || 'owner'}@s.whatsapp.net`;
     const fakeSock = {
       sendMessage: async (_jid, payload) => {
-        if (payload?.text) await reply(esc(payload.text));
+        if (payload?.text) await reply(waToTgHtml(payload.text));
       },
       groupFetchAllParticipating: () => waBridge?.getSock?.()?.groupFetchAllParticipating?.() || {},
     };
@@ -540,15 +648,33 @@ async function handleCommand(chatId, rawText, threadId = null) {
       sock: fakeSock,
       chatJid: pollCtrlJid,
       senderJid: ownerJid,
-      text: qText.toLowerCase() === 'help' ? '#help' : qText,
+      text: normalizedQ,
       globalEmergencyStop: state.settings.EMERGENCY_STOP === 'TRUE',
     });
-    if (!handled) await reply(`Quiz command not recognized: <code>${esc(qText)}</code>`);
+    if (!handled) await reply(`Quiz command not recognized: <code>${esc(rawQ)}</code>\nSend <code>/quiz</code> to see available subcommands.`);
     return;
   }
 
   if (cmd === '/outreach') {
     return handleOutreachSubcommand(chatId, args, threadId);
+  }
+
+  if (cmd === '/session') {
+    const newName = args.join(' ').trim();
+    if (!newName) return reply('Usage: <code>/session &lt;New Session Name&gt;</code>');
+    const today = formatISTDate();
+    await saveSetting(`SESSION_OVERRIDE_${today}`, newName, 'Session name override');
+    const binding = state.bindings.find((b) => b.bindKey === 'gita_attendance');
+    if (binding?.targetSheetId && binding?.targetTab) {
+      const rows = await google.getRows(binding.targetSheetId, `${binding.targetTab}!A1:E`).catch(() => []);
+      for (let r = 2; r < rows.length; r++) {
+        if ((rows[r]?.[1] || '').trim() === today) {
+          await google.updateRange(binding.targetSheetId, `${binding.targetTab}!D${r + 1}`, [[newName]], 'RAW').catch(() => {});
+          break;
+        }
+      }
+    }
+    return reply(`✅ Updated tonight's session (${esc(today)}) to: <b>${esc(newName)}</b>`);
   }
 
   if (cmd === '/gita') {
@@ -678,6 +804,14 @@ async function pollLoop() {
             const chatId = u.message.chat?.id;
             const threadId = u.message.message_thread_id || null;
             if (!isAdmin(fromId)) continue;
+            const replyToId = u.message.reply_to_message?.message_id;
+            if (replyToId) {
+              const handledReply = await handleTelegramQuoteReply(chatId, replyToId, u.message.text, threadId).catch((e) => {
+                console.error('[TG Reply Error]', e);
+                return false;
+              });
+              if (handledReply) continue;
+            }
             if (u.message.chat?.type !== 'private' && !u.message.text.trim().startsWith('/')) continue;
             await handleCommand(chatId, u.message.text, threadId).catch((e) => {
               console.error('[TG Cmd Error]', e);
@@ -701,6 +835,22 @@ function startTelegram(bridge) {
   if (polling) return;
   polling = true;
   console.log(`[TG] Telegram Control Plane active (${TELEGRAM_ADMIN_IDS.length} admin(s)).`);
+  tgApi('setMyCommands', {
+    commands: [
+      { command: 'help', description: 'Control plane menu' },
+      { command: 'status', description: 'Live WhatsApp, DB & LID health' },
+      { command: 'outreach', description: 'Outreach & Callers subcommands' },
+      { command: 'quiz', description: 'Poll Preparation subcommands (no # needed)' },
+      { command: 'gita', description: 'Gita Attendance poll (add test for sandbox)' },
+      { command: 'daily', description: 'Gita daily report' },
+      { command: 'weekly', description: 'Gita weekly report' },
+      { command: 'find', description: 'Search WhatsApp groups & JIDs' },
+      { command: 'sync', description: 'Reload Master Sheet' },
+      { command: 'bind_topic', description: 'Bind Telegram topic (outreach|poll|gita|system)' },
+      { command: 'kill', description: 'Emergency Stop' },
+      { command: 'wake', description: 'Resume from Emergency Stop' },
+    ],
+  }).catch(() => {});
   pollLoop();
 }
 
@@ -714,5 +864,6 @@ module.exports = {
   sendAdminAlert,
   sendTopicAlert,
   proposeCallerReassignment,
+  sendGitaSessionCheck,
   isTelegramConfigured,
 };

@@ -111,7 +111,12 @@ function setupCrons() {
   cron.schedule('0 21 * * *', async () => {
     if (isPaused('gita_attendance')) return;
     const binding = state.bindings.find((b) => b.bindKey === 'gita_attendance');
-    if (binding?.groupJid) await gita.askSessionConfirmation(wa.sendControlMsg, binding);
+    if (!binding?.groupJid) return;
+    if (telegram.isTelegramConfigured()) {
+      await telegram.sendGitaSessionCheck(binding);
+    } else {
+      await gita.askSessionConfirmation(wa.sendControlMsg, binding);
+    }
   }, { timezone: TZ });
 
   cron.schedule('0 22 * * *', async () => {

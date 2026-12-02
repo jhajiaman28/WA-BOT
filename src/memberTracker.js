@@ -3,9 +3,17 @@ const { formatISTDate, formatISTTimestamp, normalizePhone, MASTER_SHEET_ID } = r
 const google = require('./google');
 const { state } = require('./state');
 
+const DEFAULT_UNIFIED_TRACKER_ID = '1TNLvLOOMmxMr8UiE06SJ55s8ZG-4Wayy07-fzrUR6sg';
+const CUR_HEADERS = ['Group_Name', 'Name', 'Phone_or_ID', 'Entry_Type', 'Joined_Date', 'Joined_Time'];
+const EXIT_HEADERS = ['Group_Name', 'Name', 'Phone_or_ID', 'Exit_Date', 'Exit_Time', 'Action'];
+
 const EXTERNAL_DIRECTORY_SHEETS = [
   { sheetId: '1UswDXWaXQkAROITS-bdoB05WBWdjPsAEp6_NmSoYGks', range: 'Outreach Tracker!B2:C' },
 ];
+
+function getUnifiedTrackerId() {
+  return (state.settings.UNIFIED_TRACKER_SHEET_ID || '').trim() || DEFAULT_UNIFIED_TRACKER_ID;
+}
 
 async function loadExternalDirectory() {
   const map = new Map();
@@ -49,7 +57,6 @@ async function resolvePhoneJid(participantObj, sock, groupKey = '') {
 }
 
 function resolveName(rawJid, resolvedJid, groupKey = '', extMap = new Map()) {
-  const cleanRaw = normalizePhone(rawJid);
   const cleanRes = normalizePhone(resolvedJid);
   const reg = state.members.find((m) =>
     (!groupKey || m.groupKey === groupKey) &&
@@ -106,25 +113,10 @@ class LiveProgress {
   }
 }
 
-async function ensureTrackerTabs(sheetId, groupName) {
-  await google.renameSpreadsheetIfUntitled(sheetId, `Members - ${groupName}`).catch(() => {});
-  const existing = await google.getRows(sheetId, 'Current_Members!A1:E1').catch(() => null);
-  if (!existing) {
-    await google.createTabIfMissing(sheetId, 'Current_Members');
-    await google.updateRange(sheetId, 'Current_Members!A1:E1', [['Name', 'Phone_or_ID', 'Entry_Type', 'Joined_Date', 'Joined_Time']], 'RAW');
-  }
-  const exited = await google.getRows(sheetId, 'Exited_Members!A1:E1').catch(() => null);
-  if (!exited) {
-    await google.createTabIfMissing(sheetId, 'Exited_Members');
-    await google.updateRange(sheetId, 'Exited_Members!A1:E1', [['Name', 'Phone_or_ID', 'Exit_Date', 'Exit_Time', 'Action']], 'RAW');
-  }
-  await google.formatTrackerSheet(sheetId).catch(() => {});
-}
-
 async function askGroupConfirmation({ sock, group, customSheetUrl, sendControlMsg }) {
   const count = group.participants?.length || '?';
   const m = await sendControlMsg(
-    `📌 *Confirm Group to Track:*\n• Name: *${group.subject}*\n• JID: \`${group.id}\`\n• Members: *${count}*\n\nQuote-reply *Yes* to create its sheet, or reply with the exact *Group Name* / *Group JID* to pick another, or *Cancel*.`
+    `📌 *Confirm Group to Track:*\n• Name: *${group.subject}*\n• JID: \`${group.id}\`\n• Members: *${count}*\n\nQuote-reply *Yes* to add it to the unified tracker sheet, or reply with the exact *Group Name* / *Group JID* to pick another, or *Cancel*.`
   );
   if (m?.key?.id) {
     state.pendingPrompts.set(m.key.id, { type: 'TRACK_CONFIRM_GROUP', sock, group, customSheetUrl });
@@ -176,20 +168,12 @@ async function setupGroupTrackerSheet({ sock, group, customSheetUrl, sendControl
   if (existing) return sendControlMsg(`ℹ️ *${group.subject}* is already tracked:\n${existing.sheetUrl}`);
 
   const progress = new LiveProgress(sendControlMsg, editControlMsg, deleteControlMsg);
-  await progress.update(`⏳ Command received for *${group.subject}*...`);
+  await progress.update(`⏳ Setting up tracking for *${group.subject}*...`);
 
-  let sheetId = '';
-  if (customSheetUrl) {
-    await progress.update(`🗂️ Naming sheet, setting up tabs & formatting...`);
-    const m = customSheetUrl.match(/\/d\/([a-zA-Z0-9-_]+)/);
-    sheetId = m ? m[1] : customSheetUrl.trim();
-    await ensureTrackerTabs(sheetId, group.subject);
-  } else {
-    await progress.update(`📄 Creating new Google Sheet & formatting tabs...`);
-    sheetId = await google.createTrackerSpreadsheet(`Members - ${group.subject}`);
-  }
-
+  const m = customSheetUrl ? customSheetUrl.match(/\/d\/([a-zA-Z0-9-_]+)/) : null;
+  const sheetId = m ? m[1] : (customSheetUrl?.trim() || getUnifiedTrackerId());
   const sheetUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/edit`;
+
   await progress.update(`👥 Fetching members & matching known directories...`);
   const meta = await sock.groupMetadata(group.id);
   const extMap = await loadExternalDirectory();
@@ -197,24 +181,23 @@ async function setupGroupTrackerSheet({ sock, group, customSheetUrl, sendControl
   const groupKey = binding?.bindKey || '';
   const { date, time } = splitDateTime();
 
+  const existingCur = await google.getRows(sheetId, 'Current_Members!A2:F').catch(() => []);
+  const keptOtherGroups = existingCur.filter((r) => (r[0] || '').trim() !== group.subject);
+
   const initialRows = [];
   for (const p of meta.participants || []) {
     const resolvedJid = await resolvePhoneJid(p, sock, groupKey);
-    initialRows.push([resolveName(p.id, resolvedJid, groupKey, extMap), formatID(resolvedJid), 'Initial', date, time]);
+    initialRows.push([group.subject, resolveName(p.id, resolvedJid, groupKey, extMap), formatID(resolvedJid), 'Initial', date, time]);
   }
 
-  await progress.update(`✍️ Adding *${initialRows.length}* existing members to *Current_Members*...`);
-  if (initialRows.length) {
-    await google.updateRange(sheetId, 'Current_Members!A2', initialRows, 'RAW');
-    await google.formatTrackerSheet(sheetId).catch(() => {});
-  }
+  await progress.update(`✍️ Writing *${initialRows.length}* members to unified *Current_Members*...`);
+  await google.rewriteTab(sheetId, 'Current_Members', CUR_HEADERS, [...keptOtherGroups, ...initialRows]);
 
-  await progress.update(`🔗 Saving tracker to Master Sheet...`);
   const createdAt = formatISTTimestamp();
   await google.appendRow(MASTER_SHEET_ID, 'Tracked_Groups', [group.subject, group.id, sheetId, sheetUrl, createdAt, 'ACTIVE', 'FALSE']);
   state.trackedGroups.push({ groupName: group.subject, groupJid: group.id, sheetId, sheetUrl, createdAt, status: 'ACTIVE', notifyControl: false });
 
-  await progress.update(`✅ Done! Now tracking *${group.subject}* (*${initialRows.length}* initial members).\n📊 Sheet: ${sheetUrl}`);
+  await progress.update(`✅ Now tracking *${group.subject}* (*${initialRows.length}* members).\n📊 Unified Tracker: ${sheetUrl}`);
 }
 
 async function untrackGroup({ query, sendControlMsg }) {
@@ -247,23 +230,30 @@ async function handleParticipantEvent({ groupJid, participants, action, sendCont
   const tracked = state.trackedGroups.find((t) => t.groupJid === groupJid && t.status === 'ACTIVE');
   if (!tracked) return;
 
+  const sheetId = tracked.sheetId || getUnifiedTrackerId();
   const extMap = await loadExternalDirectory();
   const binding = state.bindings.find((b) => b.groupJid === groupJid);
   const groupKey = binding?.bindKey || '';
   const { date, time } = splitDateTime();
 
-  let curRows, exitRows;
+  let allCur, allExit;
   try {
-    curRows = await google.getRows(tracked.sheetId, 'Current_Members!A2:E');
-    exitRows = await google.getRows(tracked.sheetId, 'Exited_Members!A2:E');
+    allCur = await google.getRows(sheetId, 'Current_Members!A2:F');
+    allExit = await google.getRows(sheetId, 'Exited_Members!A2:F');
   } catch (err) {
     if (String(err.message || '').includes('404') || String(err.message || '').includes('not found')) {
-      console.warn(`[MemberTracker] Sheet ${tracked.sheetId} missing for ${tracked.groupName} — skipping event.`);
+      console.warn(`[MemberTracker] Sheet ${sheetId} missing for ${tracked.groupName} — skipping event.`);
       return;
     }
-    curRows = [];
-    exitRows = [];
+    allCur = [];
+    allExit = [];
   }
+
+  const otherCur = allCur.filter((r) => (r[0] || '').trim() !== tracked.groupName);
+  const curRows = allCur.filter((r) => (r[0] || '').trim() === tracked.groupName);
+  const otherExit = allExit.filter((r) => (r[0] || '').trim() !== tracked.groupName);
+  const exitRows = allExit.filter((r) => (r[0] || '').trim() === tracked.groupName);
+
   let curChanged = false;
   let exitChanged = false;
 
@@ -273,25 +263,25 @@ async function handleParticipantEvent({ groupJid, participants, action, sendCont
     const rawIdStr = formatID(p);
 
     if (action === 'add') {
-      const exIdx = exitRows.findIndex((r) => (r[1] || '').trim() === idStr || (r[1] || '').trim() === rawIdStr);
+      const exIdx = exitRows.findIndex((r) => (r[2] || '').trim() === idStr || (r[2] || '').trim() === rawIdStr);
       if (exIdx >= 0) { exitRows.splice(exIdx, 1); exitChanged = true; }
-      const already = curRows.some((r) => (r[1] || '').trim() === idStr || (r[1] || '').trim() === rawIdStr);
+      const already = curRows.some((r) => (r[2] || '').trim() === idStr || (r[2] || '').trim() === rawIdStr);
       const name = resolveName(p, resolvedJid, groupKey, extMap);
       if (!already) {
-        curRows.push([name, idStr, 'Joined', date, time]);
+        curRows.push([tracked.groupName, name, idStr, 'Joined', date, time]);
         curChanged = true;
       }
       if (tracked.notifyControl && sendControlMsg) {
         await sendControlMsg(`👋 *Joined* *${tracked.groupName}*: ${name} (${idStr})`);
       }
     } else if (action === 'remove' || action === 'leave') {
-      const curIdx = curRows.findIndex((r) => (r[1] || '').trim() === idStr || (r[1] || '').trim() === rawIdStr);
-      const name = curIdx >= 0 ? curRows[curIdx][0] : resolveName(p, resolvedJid, groupKey, extMap);
+      const curIdx = curRows.findIndex((r) => (r[2] || '').trim() === idStr || (r[2] || '').trim() === rawIdStr);
+      const name = curIdx >= 0 ? curRows[curIdx][1] : resolveName(p, resolvedJid, groupKey, extMap);
       if (curIdx >= 0) { curRows.splice(curIdx, 1); curChanged = true; }
-      const exIdx = exitRows.findIndex((r) => (r[1] || '').trim() === idStr || (r[1] || '').trim() === rawIdStr);
+      const exIdx = exitRows.findIndex((r) => (r[2] || '').trim() === idStr || (r[2] || '').trim() === rawIdStr);
       const actLabel = action === 'remove' ? 'Removed' : 'Left';
-      if (exIdx >= 0) exitRows[exIdx] = [name, idStr, date, time, actLabel];
-      else exitRows.push([name, idStr, date, time, actLabel]);
+      if (exIdx >= 0) exitRows[exIdx] = [tracked.groupName, name, idStr, date, time, actLabel];
+      else exitRows.push([tracked.groupName, name, idStr, date, time, actLabel]);
       exitChanged = true;
       if (tracked.notifyControl && sendControlMsg) {
         await sendControlMsg(`🚪 *${actLabel}* *${tracked.groupName}*: ${name} (${idStr})`);
@@ -299,8 +289,8 @@ async function handleParticipantEvent({ groupJid, participants, action, sendCont
     }
   }
 
-  if (curChanged) await google.rewriteTab(tracked.sheetId, 'Current_Members', ['Name', 'Phone_or_ID', 'Entry_Type', 'Joined_Date', 'Joined_Time'], curRows);
-  if (exitChanged) await google.rewriteTab(tracked.sheetId, 'Exited_Members', ['Name', 'Phone_or_ID', 'Exit_Date', 'Exit_Time', 'Action'], exitRows);
+  if (curChanged) await google.rewriteTab(sheetId, 'Current_Members', CUR_HEADERS, [...otherCur, ...curRows]);
+  if (exitChanged) await google.rewriteTab(sheetId, 'Exited_Members', EXIT_HEADERS, [...otherExit, ...exitRows]);
 }
 
 async function syncOfflineChanges(sock) {
@@ -310,85 +300,112 @@ async function syncOfflineChanges(sock) {
   const extMap = await loadExternalDirectory();
   const { date, time } = splitDateTime();
 
-  for (const tracked of active) {
+  // Group active trackers by sheetId so unified sheet is read & written ONCE per cycle
+  const bySheet = new Map();
+  for (const t of active) {
+    const sid = t.sheetId || getUnifiedTrackerId();
+    if (!bySheet.has(sid)) bySheet.set(sid, []);
+    bySheet.get(sid).push(t);
+  }
+
+  for (const [sheetId, groupList] of bySheet.entries()) {
+    let allCur, allExit;
     try {
-      const meta = await sock.groupMetadata(tracked.groupJid);
-      const binding = state.bindings.find((b) => b.groupJid === tracked.groupJid);
-      const groupKey = binding?.bindKey || '';
-
-      const liveEntries = [];
-      const liveAllIds = new Set();
-      for (const p of meta.participants || []) {
-        const resolvedJid = await resolvePhoneJid(p, sock, groupKey);
-        const idStr = formatID(resolvedJid);
-        const rawIdStr = formatID(p.id);
-        liveAllIds.add(idStr);
-        liveAllIds.add(rawIdStr);
-        liveEntries.push({ rawJid: p.id, resolvedJid, idStr, rawIdStr });
-      }
-
-      let curRows, exitRows;
-      try {
-        curRows = await google.getRows(tracked.sheetId, 'Current_Members!A2:E');
-        exitRows = await google.getRows(tracked.sheetId, 'Exited_Members!A2:E');
-      } catch (err) {
-        if (String(err.message || '').includes('404') || String(err.message || '').includes('not found')) {
-          console.warn(`[MemberTracker OfflineSync] Sheet ${tracked.sheetId} missing for ${tracked.groupName} — skipping.`);
-          continue;
-        }
-        curRows = [];
-        exitRows = [];
-      }
-      let curChanged = false;
-      let exitChanged = false;
-
-      const keptCur = [];
-      for (const r of curRows) {
-        const rowId = (r[1] || '').trim();
-        if (!rowId) continue;
-        const isPendingOrLid = rowId === 'Pending Phone' || isLidValue(rowId);
-        if (!isPendingOrLid && !liveAllIds.has(rowId)) {
-          const exIdx = exitRows.findIndex((e) => (e[1] || '').trim() === rowId);
-          const row = [r[0] || '(Pending Name)', rowId, date, time, 'Left/Removed (Offline Sync)'];
-          if (exIdx >= 0) exitRows[exIdx] = row;
-          else exitRows.push(row);
-          curChanged = true;
-          exitChanged = true;
-        } else {
-          const match = liveEntries.find((e) => e.idStr === rowId || e.rawIdStr === rowId);
-          if (match) {
-            if ((isLidValue(rowId) || rowId === 'Pending Phone') && match.idStr !== 'Pending Phone' && !isLidValue(match.idStr)) {
-              r[1] = match.idStr;
-              curChanged = true;
-            }
-            if (!r[0] || r[0] === '(Pending Name)') {
-              const resolvedName = resolveName(match.rawJid, match.resolvedJid, groupKey, extMap);
-              if (resolvedName !== '(Pending Name)') { r[0] = resolvedName; curChanged = true; }
-            }
-          }
-          keptCur.push(r);
-        }
-      }
-
-      const curSet = new Set(keptCur.map((r) => (r[1] || '').trim()));
-      for (const e of liveEntries) {
-        if (!curSet.has(e.idStr) && !curSet.has(e.rawIdStr)) {
-          const exIdx = exitRows.findIndex((x) => (x[1] || '').trim() === e.idStr || (x[1] || '').trim() === e.rawIdStr);
-          if (exIdx >= 0) { exitRows.splice(exIdx, 1); exitChanged = true; }
-          keptCur.push([resolveName(e.rawJid, e.resolvedJid, groupKey, extMap), e.idStr, 'Joined (Offline Sync)', date, time]);
-          curChanged = true;
-        }
-      }
-
-      if (curChanged) await google.rewriteTab(tracked.sheetId, 'Current_Members', ['Name', 'Phone_or_ID', 'Entry_Type', 'Joined_Date', 'Joined_Time'], keptCur);
-      if (exitChanged) await google.rewriteTab(tracked.sheetId, 'Exited_Members', ['Name', 'Phone_or_ID', 'Exit_Date', 'Exit_Time', 'Action'], exitRows);
+      allCur = await google.getRows(sheetId, 'Current_Members!A2:F');
+      allExit = await google.getRows(sheetId, 'Exited_Members!A2:F');
     } catch (err) {
-      console.error(`[MemberTracker OfflineSync] ${tracked.groupName}:`, err.message);
+      if (String(err.message || '').includes('404') || String(err.message || '').includes('not found')) {
+        console.warn(`[MemberTracker OfflineSync] Sheet ${sheetId} missing — skipping.`);
+        continue;
+      }
+      allCur = [];
+      allExit = [];
     }
+
+    let sheetCurChanged = false;
+    let sheetExitChanged = false;
+    const trackedNames = new Set(groupList.map((g) => g.groupName));
+    const untouchedCur = allCur.filter((r) => !trackedNames.has((r[0] || '').trim()));
+    const untouchedExit = allExit.filter((r) => !trackedNames.has((r[0] || '').trim()));
+    const rebuiltCur = [...untouchedCur];
+    const rebuiltExit = [...untouchedExit];
+
+    for (const tracked of groupList) {
+      const curRows = allCur.filter((r) => (r[0] || '').trim() === tracked.groupName);
+      const exitRows = allExit.filter((r) => (r[0] || '').trim() === tracked.groupName);
+      try {
+        const meta = await sock.groupMetadata(tracked.groupJid);
+        const binding = state.bindings.find((b) => b.groupJid === tracked.groupJid);
+        const groupKey = binding?.bindKey || '';
+
+        const liveEntries = [];
+        const liveAllIds = new Set();
+        for (const p of meta.participants || []) {
+          const resolvedJid = await resolvePhoneJid(p, sock, groupKey);
+          const idStr = formatID(resolvedJid);
+          const rawIdStr = formatID(p.id);
+          liveAllIds.add(idStr);
+          liveAllIds.add(rawIdStr);
+          liveEntries.push({ rawJid: p.id, resolvedJid, idStr, rawIdStr });
+        }
+
+        const keptCur = [];
+        for (const r of curRows) {
+          const rowId = (r[2] || '').trim();
+          if (!rowId) continue;
+          const isPendingOrLid = rowId === 'Pending Phone' || isLidValue(rowId);
+          if (!isPendingOrLid && !liveAllIds.has(rowId)) {
+            const exIdx = exitRows.findIndex((e) => (e[2] || '').trim() === rowId);
+            const row = [tracked.groupName, r[1] || '(Pending Name)', rowId, date, time, 'Left/Removed (Offline Sync)'];
+            if (exIdx >= 0) exitRows[exIdx] = row;
+            else exitRows.push(row);
+            sheetCurChanged = true;
+            sheetExitChanged = true;
+          } else {
+            const match = liveEntries.find((e) => e.idStr === rowId || e.rawIdStr === rowId);
+            if (match) {
+              if ((isLidValue(rowId) || rowId === 'Pending Phone') && match.idStr !== 'Pending Phone' && !isLidValue(match.idStr)) {
+                r[2] = match.idStr;
+                sheetCurChanged = true;
+              }
+              if (!r[1] || r[1] === '(Pending Name)') {
+                const resolvedName = resolveName(match.rawJid, match.resolvedJid, groupKey, extMap);
+                if (resolvedName !== '(Pending Name)') { r[1] = resolvedName; sheetCurChanged = true; }
+              }
+            }
+            keptCur.push(r);
+          }
+        }
+
+        const curSet = new Set(keptCur.map((r) => (r[2] || '').trim()));
+        for (const e of liveEntries) {
+          if (e.idStr !== 'Pending Phone' && (curSet.has(e.idStr) || curSet.has(e.rawIdStr))) continue;
+          if (e.idStr === 'Pending Phone') {
+            // Avoid duplicating Pending Phone entries on subsequent syncs
+            if (curRows.length > 0) continue;
+          }
+          const exIdx = exitRows.findIndex((x) => (x[2] || '').trim() === e.idStr || (x[2] || '').trim() === e.rawIdStr);
+          if (exIdx >= 0) { exitRows.splice(exIdx, 1); sheetExitChanged = true; }
+          keptCur.push([tracked.groupName, resolveName(e.rawJid, e.resolvedJid, groupKey, extMap), e.idStr, curRows.length ? 'Joined (Offline Sync)' : 'Initial', date, time]);
+          sheetCurChanged = true;
+        }
+
+        rebuiltCur.push(...keptCur);
+        rebuiltExit.push(...exitRows);
+      } catch (err) {
+        console.error(`[MemberTracker OfflineSync] ${tracked.groupName}:`, err.message);
+        rebuiltCur.push(...curRows);
+        rebuiltExit.push(...exitRows);
+      }
+    }
+
+    if (sheetCurChanged) await google.rewriteTab(sheetId, 'Current_Members', CUR_HEADERS, rebuiltCur);
+    if (sheetExitChanged) await google.rewriteTab(sheetId, 'Exited_Members', EXIT_HEADERS, rebuiltExit);
   }
 }
 
 module.exports = {
+  getUnifiedTrackerId,
   startTrackingGroup,
   setupGroupTrackerSheet,
   resolveAndConfirmOther,
@@ -397,4 +414,3 @@ module.exports = {
   handleParticipantEvent,
   syncOfflineChanges,
 };
-
