@@ -229,10 +229,10 @@ const OUTREACH_HELP = `📞 <b>Outreach &amp; Callers Menu</b>
 /o_cap — Set daily calls/caller <i>(e.g. /o_cap 5)</i>
 
 <b>👥 Callers &amp; Daily Flow</b>
-/o_poll — Post weekly availability poll
+/o_poll — Post poll <i>(or /o_poll status to view votes)</i>
 /o_assign — Assign Today's Calls (voters only)
 /o_give — Manually allot calls <i>(e.g. /o_give Amit 5)</i>
-/o_off — Mark caller on leave <i>(e.g. /o_off Amit 3)</i>
+/o_off — Turn caller off <i>(e.g. /o_off Amit [days, default 1])</i>
 /o_on — Mark caller available again <i>(e.g. /o_on Amit)</i>
 
 <b>📑 Sync, Reports &amp; PDF Export</b>
@@ -329,9 +329,11 @@ async function handleOutreachSubcommand(chatId, args, threadId) {
   }
 
   if (sub === 'off') {
-    const days = Number(rest[rest.length - 1]);
-    const name = rest.slice(0, -1).join(' ').trim();
-    if (!name || !days || days < 1) return reply('Usage: <code>/outreach off &lt;Caller Name&gt; &lt;days&gt;</code>');
+    const lastNum = Number(rest[rest.length - 1]);
+    const hasDays = rest.length >= 2 && Number.isFinite(lastNum) && lastNum >= 1;
+    const days = hasDays ? lastNum : 1;
+    const name = (hasDays ? rest.slice(0, -1) : rest).join(' ').trim();
+    if (!name) return reply('Usage: <code>/o_off &lt;Caller Name&gt; [days]</code>');
     const res = await outreachMaster.setCallerLeave({ name, days });
     return reply(esc(res.message));
   }
@@ -429,6 +431,18 @@ async function handleOutreachSubcommand(chatId, args, threadId) {
         });
       },
       threadId
+    );
+  }
+
+  if (sub === 'status' || (sub === 'poll' && (rest[0] || '').toLowerCase() === 'status')) {
+    const st = await outreachMaster.getAvailabilityPollStatus();
+    const voted = st.votedLines.length ? st.votedLines.map(esc).join('\n') : '<i>No votes recorded yet</i>';
+    const pending = st.notVoted.length ? st.notVoted.map(esc).join(', ') : 'None';
+    return reply(
+      `<b>📊 Availability Poll Status</b> (Today: ${esc(st.todayLabel)})\n` +
+      `<i>Range: ${esc(st.rangeLabel)}</i>\n\n` +
+      `<b>Voted (${st.votedLines.length}):</b>\n${voted}\n\n` +
+      `<b>Not Voted (${st.notVoted.length}):</b> ${pending}`
     );
   }
 

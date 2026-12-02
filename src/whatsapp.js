@@ -553,17 +553,24 @@ async function startWhatsApp({ manual = false } = {}) {
 
         // Structured logging for all 3 control groups
         const callersJid = outreachMaster.getCallersGroupJid?.();
-        if (callersJid && chatJid === callersJid && /^#(unavailable|cantcall)\b/i.test(text.trim())) {
+        const isExplicitUnavail = /^#(unavailable|cantcall)\b/i.test(text.trim());
+        const isNaturalUnavail = !isExplicitUnavail && text.length <= 140 && (
+          /\b(unavailable|not available|can'?t call|cannot call|won'?t be able to call)\b/i.test(text)
+          || /(?:nahi|nhi|naa)\s+(?:kar|ho)\s*(?:paunga|paungi|payega|payegi|paayega|paayegi|sakta|sakti)/i.test(text)
+          || /(?:call|calling)\s+(?:nahi|nhi)\s+(?:kar|ho)/i.test(text)
+          || /(?:aaj|today).*(?:busy|free nahi|available nahi|out of station|travel|exam|tabiyat|sick)/i.test(text)
+        );
+        if (callersJid && chatJid === callersJid && (isExplicitUnavail || isNaturalUnavail)) {
           if (state.settings.EMERGENCY_STOP !== 'TRUE') {
             const proposal = await outreachMaster.buildUnavailableProposal({ senderJid });
             if (proposal && proposal.pendingCount > 0) {
               await telegram.proposeCallerReassignment(proposal);
               await sendGroupText(chatJid, `Noted, *${proposal.callerName}*. Sent a reassignment request to admin.`);
-            } else if (proposal) {
+            } else if (proposal && isExplicitUnavail) {
               await sendGroupText(chatJid, `Noted, *${proposal.callerName}* — you have no pending calls left today.`);
             }
           }
-          continue;
+          if (isExplicitUnavail) continue;
         }
 
         const pollCtrlJid = quiz.getPollControlJid?.();

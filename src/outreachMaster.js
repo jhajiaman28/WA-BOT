@@ -575,6 +575,7 @@ async function cleanExitedMembers({ target = 'all', sendNotice }) {
 }
 
 const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const NOT_AVAIL_OPTION = '❌ Not available this week / Not confirmed yet';
 
 function formatOptionDate(d) {
   const dayName = DAYS_OF_WEEK[d.getDay()];
@@ -590,6 +591,7 @@ function buildDatedWeekOptions(now = getISTNow()) {
     for (let i = 1; i <= 7; i++) {
       opts.push(formatOptionDate(new Date(now.getTime() + i * 86400000)));
     }
+    opts.push(NOT_AVAIL_OPTION);
     return opts;
   }
   const startOffset = now.getHours() < 14 ? 0 : 1; // < 2:00 PM starts today; >= 2:00 PM starts tomorrow
@@ -600,6 +602,7 @@ function buildDatedWeekOptions(now = getISTNow()) {
   for (let i = 0; i < totalDays; i++) {
     opts.push(formatOptionDate(new Date(startDate.getTime() + i * 86400000)));
   }
+  opts.push(NOT_AVAIL_OPTION);
   return opts;
 }
 
@@ -782,9 +785,6 @@ async function handleAvailabilityVote({ voterJid, pushName, selectedOptions, sen
   }
   await saveSetting('OUTREACH_AVAIL_VOTES', JSON.stringify(votes), 'JSON map of caller JID to voted days');
   console.log(`[Outreach Vote] ${pushName || key}: ${days.length ? days.join(', ') : '(unvoted)'}`);
-  if (sendNotice) {
-    await sendNotice(`🗳️ Availability vote saved: ${pushName || key} -> ${days.length ? days.join(', ') : 'Cleared'}`).catch(() => {});
-  }
 
   // If voted available for TODAY after 7:00 AM, dynamically allot their calls
   const now = getISTNow();
@@ -824,8 +824,8 @@ function parseRosterWithStatus(rosterRows, targetDateObj = getISTNow()) {
 
       const vote = votes[phone10] || voteEntries.find(([, val]) => { const vn = (val.name || '').toLowerCase().trim(); const cn = name.toLowerCase().trim(); return vn === cn || vn.startsWith(cn + ' ') || cn.startsWith(vn + ' '); })?.[1];
       const votedToday = Boolean(vote && matchesTodayOption(vote.days, targetDateObj));
-      // Only allot to callers who voted available for today (explicit poll vote overrides leave)
-      const availableToday = votedToday;
+      // Allot only if caller voted available for today AND is not marked off/on-leave
+      const availableToday = votedToday && !onLeave;
 
       return { name, phone10, cap, allowedEvents, onLeave, leaveUntil, leaveDaysLeft, votedToday, availableToday };
     });
@@ -1203,7 +1203,7 @@ async function syncFormResponsesAndReport({ sendNotice, sendReport = false, send
         const vn = (val.name || '').toLowerCase().trim();
         return vn === cn || vn.startsWith(cn + ' ') || cn.startsWith(vn + ' ');
       })?.[1];
-      const availDays = Array.isArray(vObj?.days) ? vObj.days.length : 0;
+      const availDays = Array.isArray(vObj?.days) ? vObj.days.filter((d) => !String(d).startsWith('❌')).length : 0;
       const completed = historyRows.filter((h) => h[1].toLowerCase() === cn).length;
       const pendingToday = normalizedToday.filter((t) => t[0].toLowerCase() === cn && !(t[7] || '').includes('Done')).length;
       const totalAssigned = completed + pendingToday;
@@ -1395,6 +1395,44 @@ async function generateOutreachExportPdf({ filter = 'interested', eventQuery = '
   return { buffer, filename: `outreach_${safeSlug}.pdf`, count: matched.length, label: cfg.label };
 }
 
+
+async function getAvailabilityPollStatus() {
+  const masterId = getOutreachSheetId();
+  const rosterRows = await google.getRows(masterId, 'Callers_Roster!A2:G').catch(() => []);
+  const now = getISTNow();
+  const parsed = parseRosterWithStatus(rosterRows, now);
+  let votes = {};
+  try { votes = JSON.parse(state.settings.OUTREACH_AVAIL_VOTES || '{}'); } catch {}
+  let savedOpts = [];
+  try { savedOpts = JSON.parse(state.settings.OUTREACH_AVAIL_OPTIONS || '[]'); } catch {}
+  const voteEntries = Object.entries(votes).filter(([, val]) => Array.isArray(val?.days) && val.days.length > 0);
+
+  const lines = [];
+  const notVoted = [];
+  for (const c of parsed) {
+    const cn = c.name.toLowerCase();
+    const vObj = votes[c.phone10] || voteEntries.find(([, val]) => {
+      const vn = (val.name || '').toLowerCase().trim();
+      return vn === cn || vn.startsWith(cn + ' ') || cn.startsWith(vn + ' ');
+    })?.[1];
+    const leaveTag = c.onLeave ? ` [OFF till ${c.leaveUntil}]` : '';
+    if (vObj && Array.isArray(vObj.days) && vObj.days.length) {
+      lines.push(`• ${c.name}${leaveTag}: ${vObj.days.join(', ')}`);
+    } else {
+      notVoted.push(`${c.name}${leaveTag}`);
+    }
+  }
+  const rangeLabel = savedOpts.length
+    ? `${savedOpts[0]} -> ${savedOpts.filter((o) => !String(o).startsWith('❌')).slice(-1)[0] || savedOpts[0]}`
+    : 'No active poll';
+  return {
+    todayLabel: formatOptionDate(now),
+    rangeLabel,
+    votedLines: lines,
+    notVoted,
+  };
+}
+
 module.exports = {
   getOutreachControlJid,
   getCallersGroupJid,
@@ -1404,6 +1442,7 @@ module.exports = {
   syncMasterOutreach,
   cleanExitedMembers,
   sendWeeklyAvailabilityPoll,
+  getAvailabilityPollStatus,
   handleAvailabilityVote,
   assignDailyCalls,
   assignCallsToSingleCaller,
