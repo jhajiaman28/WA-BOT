@@ -506,6 +506,8 @@ async function sendWeeklyAvailabilityPoll({ sendPoll, sendNotice }) {
     return;
   }
   const options = buildDatedWeekOptions(getISTNow());
+  await saveSetting('OUTREACH_AVAIL_OPTIONS', JSON.stringify(options), 'Dated options for active availability poll');
+  await saveSetting('OUTREACH_AVAIL_VOTES', '{}', 'JSON map of caller JID to voted days');
   const payload = {
     question: '📅 Weekly Call Availability',
     options,
@@ -515,7 +517,12 @@ async function sendWeeklyAvailabilityPoll({ sendPoll, sendNotice }) {
   if (sent?.key?.id) {
     const secretBuf = sent.message?.messageContextInfo?.messageSecret;
     const secretB64 = secretBuf ? Buffer.from(secretBuf).toString('base64') : '';
+    // Set ID + secret in memory immediately so fast votes decrypt & save without race condition
+    state.settings.OUTREACH_AVAIL_POLL_ID = sent.key.id;
+    state.settings.OUTREACH_AVAIL_POLL_SECRET = secretB64;
     const nowMs = Date.now();
+    await saveSetting('OUTREACH_AVAIL_POLL_ID', sent.key.id, 'Active weekly caller availability poll');
+    await saveSetting('OUTREACH_AVAIL_POLL_SECRET', secretB64, 'Message secret for decrypting availability poll votes');
     await saveActivePoll({
       pollMsgId: sent.key.id,
       category: 'outreach_avail',
@@ -529,10 +536,6 @@ async function sendWeeklyAvailabilityPoll({ sendPoll, sendNotice }) {
       createdAt: nowMs,
       expiresAt: nowMs + 8 * 86400000,
     });
-    await saveSetting('OUTREACH_AVAIL_POLL_ID', sent.key.id, 'Active weekly caller availability poll');
-    await saveSetting('OUTREACH_AVAIL_POLL_SECRET', secretB64, 'Message secret for decrypting availability poll votes');
-    await saveSetting('OUTREACH_AVAIL_OPTIONS', JSON.stringify(options), 'Dated options for active availability poll');
-    await saveSetting('OUTREACH_AVAIL_VOTES', '{}', 'JSON map of caller JID to voted days');
     if (sendNotice) await sendNotice(`Posted Weekly Call Availability Poll (${options[0]} -> ${options[options.length - 1]}).`);
   }
 }
@@ -638,15 +641,19 @@ async function handleAvailabilityVote({ voterJid, pushName, selectedOptions, sen
   let votes = {};
   try { votes = JSON.parse(state.settings.OUTREACH_AVAIL_VOTES || '{}'); } catch {}
   let resolved = voterJid;
+  let regName = '';
   if (String(voterJid || '').includes('@lid')) {
     const mapped = db.getPhoneForLid(voterJid);
     if (mapped) resolved = mapped;
+    const mem = state.members.find((m) => m.lid === voterJid);
+    if (mem?.phoneJid && !mapped) resolved = mem.phoneJid;
+    if (mem?.officialName) regName = mem.officialName;
   }
   const p10 = last10(resolved);
   const days = (selectedOptions || []).filter((d) => d && d !== '__UNVOTE__');
   const key = p10 || voterJid;
   if (days.length) {
-    votes[key] = { name: pushName || p10 || key, days };
+    votes[key] = { name: regName || pushName || p10 || key, days };
   } else {
     delete votes[key];
   }
@@ -692,7 +699,7 @@ function parseRosterWithStatus(rosterRows, targetDateObj = getISTNow()) {
       const onLeave = Boolean(leaveNum && todayNum && leaveNum >= todayNum);
       const leaveDaysLeft = onLeave ? Math.max(1, daysUntilDate(leaveUntil)) : 0;
 
-      const vote = votes[phone10] || voteEntries.find(([, val]) => (val.name || '').toLowerCase() === name.toLowerCase())?.[1];
+      const vote = votes[phone10] || voteEntries.find(([, val]) => { const vn = (val.name || '').toLowerCase().trim(); const cn = name.toLowerCase().trim(); return vn === cn || vn.startsWith(cn + ' ') || cn.startsWith(vn + ' '); })?.[1];
       const votedToday = Boolean(vote && matchesTodayOption(vote.days, targetDateObj));
       // Only allot to callers who voted available for today (explicit poll vote overrides leave)
       const availableToday = votedToday;
