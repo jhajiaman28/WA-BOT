@@ -625,7 +625,7 @@ async function handleAvailabilityVote({ voterJid, pushName, selectedOptions, sen
   try { votes = JSON.parse(state.settings.OUTREACH_AVAIL_VOTES || '{}'); } catch {}
   let resolved = voterJid;
   if (String(voterJid || '').includes('@lid')) {
-    const mapped = db.getPhoneByLid(voterJid);
+    const mapped = db.getPhoneForLid(voterJid);
     if (mapped) resolved = mapped;
   }
   const p10 = last10(resolved);
@@ -837,7 +837,7 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice, targetDateOb
 async function buildUnavailableProposal({ senderJid }) {
   let resolved = senderJid;
   if (String(senderJid || '').includes('@lid')) {
-    const mapped = db.getPhoneByLid(senderJid);
+    const mapped = db.getPhoneForLid(senderJid);
     if (mapped) resolved = mapped;
   }
   const p10 = last10(resolved);
