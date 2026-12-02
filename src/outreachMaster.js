@@ -70,13 +70,15 @@ function daysUntilDate(dateStr = '') {
 
 function isSameCalendarDate(formTimestamp = '', todayStr = formatISTDate()) {
   const datePart = String(formTimestamp || '').trim().split(/\s+/)[0];
-  const a = parseDateComparable(datePart);
   const b = parseDateComparable(todayStr);
-  if (a !== null && b !== null) return a === b;
-  const us = datePart.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-  if (us && b !== null) {
-    const asMDY = Number(us[3]) * 10000 + Number(us[1]) * 100 + Number(us[2]);
-    return asMDY === b;
+  if (b === null) return false;
+  const a = parseDateComparable(datePart);
+  if (a !== null && a === b) return true;
+  const us = datePart.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+  if (us) {
+    const yy = us[3].length === 4 ? Number(us[3]) : 2000 + Number(us[3]);
+    const asMDY = yy * 10000 + Number(us[1]) * 100 + Number(us[2]);
+    if (asMDY === b) return true;
   }
   return false;
 }
@@ -92,7 +94,7 @@ function pickBetterName(a = '', b = '') {
 }
 
 const FEMALE_CALLERS = new Set(['anisha', 'estuti', 'aparna', 'priti', 'preeti', 'anju', 'luxmi', 'laxmi', 'jyoti', 'diksha', 'deeksha', 'sarika']);
-const MALE_CALLERS = new Set(['aman', 'amit', 'saksham', 'himanshu', 'shiv', 'vishnukant', 'kartikey', 'ankit', 'harsh', 'sagar']);
+const MALE_CALLERS = new Set(['aman', 'amit', 'saksham', 'himanshu', 'shiv', 'vishnukant', 'kartikey', 'ankit', 'harsh', 'sagar', 'rajnish']);
 
 const FEMALE_NAMES_EXACT = new Set([
   'aashi', 'aashita', 'akanksha', 'akriti', 'alisha', 'amisha', 'anchal', 'ananya', 'anjali', 'anisha',
@@ -209,6 +211,16 @@ function shortEventLabel(raw = '') {
 
 function makeLogLinkFormula(url) {
   return `=HYPERLINK("${String(url).replace(/"/g, '""')}", "📞 Log Call")`;
+}
+
+function buildResponseLinkFormula({ caller, name, phone, event }) {
+  const url = buildPrefilledFormUrl({ caller, name, phone, event });
+  return `=HYPERLINK("${url.replace(/"/g, '""')}", "Response")`;
+}
+
+function formatDialablePhone(phone = '') {
+  const p10 = last10(phone);
+  return p10 || String(phone || '').trim();
 }
 
 function buildPrefilledFormUrl({ caller, name, phone, event }) {
@@ -706,7 +718,8 @@ async function assignCallsToSingleCaller({ callerQuery, count = null, sendGroupM
 
   const rebuiltToday = todaysRowsRaw.map((r) => {
     const copy = Array.from({ length: 8 }, (_, idx) => (r[idx] || '').trim());
-    
+    copy[3] = formatDialablePhone(copy[3]);
+    copy[6] = buildResponseLinkFormula({ caller: copy[0], name: copy[2], phone: copy[3], event: copy[4] });
     return copy;
   });
 
@@ -717,9 +730,10 @@ async function assignCallsToSingleCaller({ callerQuery, count = null, sendGroupM
     r[9] = caller.name;
     masterRows[item.rowIndex] = r;
     const shortEv = shortEventLabel(r[5]);
-    const formUrl = buildPrefilledFormUrl({ caller: caller.name, name: r[1], phone: r[2], event: shortEv });
+    const dialPhone = formatDialablePhone(r[2]);
+    const formLink = buildResponseLinkFormula({ caller: caller.name, name: r[1], phone: dialPhone, event: shortEv });
     const roleCollege = [r[7], r[8]].filter(Boolean).join(' — ');
-    rebuiltToday.push([caller.name, String(seq), r[1], r[2], shortEv, roleCollege, formUrl, '⏳ Pending']);
+    rebuiltToday.push([caller.name, String(seq), r[1], dialPhone, shortEv, roleCollege, formLink, '⏳ Pending']);
   }
 
   await google.rewriteTab(dashId, "Todays Calls", TODAY_HEADERS, rebuiltToday, 'USER_ENTERED');
@@ -959,9 +973,10 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice, targetDateOb
     list.forEach((item, idx) => {
       const r = item.row;
       const shortEv = shortEventLabel(r[5]);
-      const formUrl = buildPrefilledFormUrl({ caller: c.name, name: r[1], phone: r[2], event: shortEv });
+      const dialPhone = formatDialablePhone(r[2]);
+      const formLink = buildResponseLinkFormula({ caller: c.name, name: r[1], phone: dialPhone, event: shortEv });
       const roleCollege = [r[7], r[8]].filter(Boolean).join(' — ');
-      todaysCallsRows.push([c.name, String(idx + 1), r[1], r[2], shortEv, roleCollege, formUrl, '⏳ Pending']);
+      todaysCallsRows.push([c.name, String(idx + 1), r[1], dialPhone, shortEv, roleCollege, formLink, '⏳ Pending']);
       masterRows[item.rowIndex] = r;
     });
   }
@@ -974,7 +989,7 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice, targetDateOb
     const dashUrl = `https://docs.google.com/spreadsheets/d/${dashId}/view`;
     await sendGroupMentionText(
       callersJid,
-      `☀️ *Todays Calls Assigned (${todayStr}):*\n${summaryParts.join(', ')}\n\n📋 Open *Todays Calls* & tap *Log Call Link* after each call:\n${dashUrl}`,
+      `☀️ *Todays Calls Assigned (${todayStr}):*\n${summaryParts.join(', ')}\n\n📋 Open *Todays Calls* & tap *Response* after each call:\n${dashUrl}`,
       mentions
     );
   }
@@ -1027,18 +1042,20 @@ async function executeReassignment({ callerName, sendGroupMentionText, sendNotic
 
   const newlyAssigned = new Map();
   let idx = 0;
-  for (const r of todaysRows) {
-    if ((r[0] || '').trim().toLowerCase() === callerName.toLowerCase() && (r[7] || '').includes('Pending')) {
+  const normalizedToday = todaysRows.map((r) => Array.from({ length: 8 }, (_, k) => (r[k] || '').trim()));
+  for (const r of normalizedToday) {
+    r[3] = formatDialablePhone(r[3]);
+    if ((r[0] || '').toLowerCase() === callerName.toLowerCase() && (r[7] || '').includes('Pending')) {
       const nextC = available[idx % available.length];
       idx++;
       r[0] = nextC.name;
-      r[6] = buildPrefilledFormUrl({ caller: nextC.name, name: r[2], phone: r[3], event: r[4] });
       newlyAssigned.set(nextC.name, (newlyAssigned.get(nextC.name) || 0) + 1);
     }
+    r[6] = buildResponseLinkFormula({ caller: r[0], name: r[2], phone: r[3], event: r[4] });
   }
 
   if (idx > 0) {
-    await google.rewriteTab(dashId, "Todays Calls", TODAY_HEADERS, todaysRows);
+    await google.rewriteTab(dashId, "Todays Calls", TODAY_HEADERS, normalizedToday, 'USER_ENTERED');
     const mentions = [];
     const tags = [];
     for (const [name, cnt] of newlyAssigned.entries()) {
@@ -1130,8 +1147,11 @@ async function syncFormResponsesAndReport({ sendNotice, sendReport = false, send
   }
 
   let todaysUpdated = 0;
-  for (const t of todaysRows) {
+  const normalizedToday = todaysRows.map((t) => Array.from({ length: 8 }, (_, k) => (t[k] || '').trim()));
+  for (const t of normalizedToday) {
     const p10 = last10(t[3] || '');
+    t[3] = formatDialablePhone(t[3]);
+    t[6] = buildResponseLinkFormula({ caller: t[0], name: t[2], phone: t[3], event: t[4] });
     if (todayLoggedPhones.has(p10) && !(t[7] || '').includes('Done')) {
       t[7] = '✅ Done';
       todaysUpdated++;
@@ -1142,7 +1162,7 @@ async function syncFormResponsesAndReport({ sendNotice, sendReport = false, send
     await google.rewriteTab(masterId, 'Master_Outreach', MASTER_HEADERS, masterRows);
   }
   if (todaysUpdated > 0) {
-    await google.rewriteTab(dashId, "Todays Calls", TODAY_HEADERS, todaysRows);
+    await google.rewriteTab(dashId, "Todays Calls", TODAY_HEADERS, normalizedToday, 'USER_ENTERED');
   }
 
   const pendingAdminReview = masterRows.filter(

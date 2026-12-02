@@ -257,8 +257,13 @@ function setupCrons() {
   setInterval(() => {
     if (state.settings.EMERGENCY_STOP === 'TRUE' || !wa.getStatus().isConnected) return;
     memberTracker.syncOfflineChanges(wa.getSock()).catch(() => {});
-    outreachMaster.syncFormResponsesAndReport({ sendNotice: null, sendReport: false }).catch(() => {});
   }, 1800000);
+
+  // Sync Outreach Google Form responses every 5 minutes so Todays Calls Status updates promptly
+  setInterval(() => {
+    if (state.settings.EMERGENCY_STOP === 'TRUE') return;
+    outreachMaster.syncFormResponsesAndReport({ sendNotice: null, sendReport: false }).catch(() => {});
+  }, 300000);
 
   setInterval(() => {
     if (state.settings.EMERGENCY_STOP === 'TRUE') return;
