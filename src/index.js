@@ -196,7 +196,7 @@ function setupCrons() {
     });
   }, { timezone: TZ });
 
-  cron.schedule('5 10 * * *', async () => {
+  cron.schedule('0 7 * * *', async () => {
     if (isPaused('outreach')) return;
     await outreachMaster.assignDailyCalls({
       sendGroupMentionText: wa.sendGroupMentionText,

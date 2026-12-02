@@ -786,11 +786,11 @@ async function handleAvailabilityVote({ voterJid, pushName, selectedOptions, sen
     await sendNotice(`🗳️ Availability vote saved: ${pushName || key} -> ${days.length ? days.join(', ') : 'Cleared'}`).catch(() => {});
   }
 
-  // If voted available for TODAY after 10:05 AM, dynamically allot their calls
+  // If voted available for TODAY after 7:00 AM, dynamically allot their calls
   const now = getISTNow();
   const todayName = DAYS_OF_WEEK[now.getDay()];
   const mins = now.getHours() * 60 + now.getMinutes();
-  if (matchesTodayOption(days, now) && mins >= 605) {
+  if (matchesTodayOption(days, now) && mins >= 420) {
     await assignCallsToSingleCaller({
       callerQuery: p10 || pushName,
       sendGroupMentionText,
