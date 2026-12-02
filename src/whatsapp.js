@@ -585,7 +585,7 @@ async function startWhatsApp({ manual = false } = {}) {
                 a.voters.some((v) => v === voterJid || (voterPhone && normalizePhone(v) === voterPhone))
               ).map((a) => a.name);
               if (pickedDays.length) {
-                await outreachMaster.handleAvailabilityVote({ voterJid, pushName: '', selectedOptions: pickedDays });
+                await outreachMaster.handleAvailabilityVote({ voterJid, pushName: '', selectedOptions: pickedDays, sendGroupMentionText, sendNotice: (t) => telegram.sendTopicAlert('outreach', t) });
               }
             }
             continue;

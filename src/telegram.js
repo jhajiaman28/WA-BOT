@@ -230,7 +230,8 @@ const OUTREACH_HELP = `📞 <b>Outreach &amp; Callers Menu</b>
 
 <b>👥 Callers &amp; Daily Flow</b>
 /o_poll — Post weekly availability poll
-/o_assign — Assign Today's Calls
+/o_assign — Assign Today's Calls (voters only)
+/o_give — Manually allot calls <i>(e.g. /o_give Amit 5)</i>
 /o_off — Mark caller on leave <i>(e.g. /o_off Amit 3)</i>
 /o_on — Mark caller available again <i>(e.g. /o_on Amit)</i>
 
@@ -389,6 +390,27 @@ async function handleOutreachSubcommand(chatId, args, threadId) {
       sendForward: waBridge?.sendDM,
     });
     return;
+  }
+
+  if (sub === 'give') {
+    const lastIsNum = /^\d+$/.test(rest[rest.length - 1] || '');
+    const count = lastIsNum ? Number(rest[rest.length - 1]) : null;
+    const callerQuery = (lastIsNum ? rest.slice(0, -1) : rest).join(' ').trim();
+    if (!callerQuery) return reply('Usage: <code>/o_give &lt;Caller Name&gt; [count]</code>');
+    return registerConfirm(
+      chatId,
+      `Confirm manually allotting <b>${count || 'default cap'}</b> call(s) to <b>${esc(callerQuery)}</b>?`,
+      async () => {
+        await outreachMaster.assignCallsToSingleCaller({
+          callerQuery,
+          count,
+          sendGroupMentionText: waBridge.sendGroupMentionText || waBridge.sendGroupText,
+          sendNotice: (m) => reply(esc(m)),
+          reason: 'manual',
+        });
+      },
+      threadId
+    );
   }
 
   if (sub === 'assign') {

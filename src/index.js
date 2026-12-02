@@ -188,7 +188,7 @@ function setupCrons() {
     await db.pruneOldSentMessages();
   }, { timezone: TZ });
 
-  cron.schedule('0 8 * * 1', async () => {
+  cron.schedule('0 10 * * 0', async () => {
     if (isPaused('outreach')) return;
     await outreachMaster.sendWeeklyAvailabilityPoll({
       sendPoll: wa.sendPoll,

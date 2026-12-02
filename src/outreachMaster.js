@@ -19,8 +19,8 @@ const MASTER_HEADERS = [
   'Response', 'Activity_Interest', 'Next_FollowUp_Date', 'Notes & TG_Log', 'Admin_Review',
 ];
 const TODAY_HEADERS = [
-  'Caller', 'S. No.', 'Contact Name', 'Phone', 'Event / Source',
-  'Role / College', 'Log Call Link', 'Logged Today?',
+  'Caller', 'S. No.', 'Contact Name', 'Phone', 'Event',
+  'Role / College', 'Log Call', 'Status',
 ];
 const DAYS_OF_WEEK = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 let dirCache = { map: new Map(), skipped: [], fetchedAt: 0 };
@@ -89,6 +89,30 @@ function pickBetterName(a = '', b = '') {
   if (invalid(ca)) return cb;
   if (invalid(cb)) return ca;
   return cb.length > ca.length ? cb : ca;
+}
+
+function shortEventLabel(raw = '') {
+  const s = String(raw || '').trim();
+  if (!s) return 'General';
+  const low = s.toLowerCase();
+  if (low.includes('sanjay van') || low.includes('संजय वन')) return 'Sanjay Van';
+  if (low.includes('readspace')) return 'ReadSpace';
+  if (low.includes('hbtu')) return 'HBTU';
+  if (low.includes('medicos')) return 'Medicos';
+  if (low.includes('csjm')) return 'CSJM Meet';
+  if (low.includes('climate countdown')) return 'Climate Countdown';
+  if (low.includes('utsarg')) return 'Utsarg Sports';
+  if (low.includes('ragging')) return 'Sunday Ragging';
+  if (low.includes('u2')) return 'U2 Outreach';
+  if (low.includes('pharma')) return 'Pharma Dept';
+  if (low.includes('law')) return 'Law Dept';
+  if (low.includes('vivekananda') || low.includes('vsc')) return 'VSC';
+  if (low.includes('climate within')) return 'Climate Within';
+  return s.split(',')[0].trim().slice(0, 22);
+}
+
+function makeLogLinkFormula(url) {
+  return `=HYPERLINK("${String(url).replace(/"/g, '""')}", "📞 Log Call")`;
 }
 
 function buildPrefilledFormUrl({ caller, name, phone, event }) {
@@ -441,7 +465,7 @@ async function sendWeeklyAvailabilityPoll({ sendPoll, sendNotice }) {
     return;
   }
   const payload = {
-    question: '📅 Weekly Call Availability — Select all days you can make outreach calls (update anytime before 10:00 AM):',
+    question: '📅 Weekly Call Availability — Select all days you can make outreach calls (you can update anytime):',
     options: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
     selectableCount: 7,
   };
@@ -453,7 +477,104 @@ async function sendWeeklyAvailabilityPoll({ sendPoll, sendNotice }) {
   }
 }
 
-async function handleAvailabilityVote({ voterJid, pushName, selectedOptions }) {
+async function assignCallsToSingleCaller({ callerQuery, count = null, sendGroupMentionText = null, sendNotice = null, reason = 'manual' }) {
+  const masterId = getOutreachSheetId();
+  const dashId = getDashboardSheetId();
+  const [masterRowsRaw, rosterRows, todaysRowsRaw] = await Promise.all([
+    google.getRows(masterId, 'Master_Outreach!A2:P').catch(() => []),
+    google.getRows(masterId, 'Callers_Roster!A2:G').catch(() => []),
+    google.getRows(dashId, "Todays Calls!A2:H").catch(() => []),
+  ]);
+
+  const parsed = parseRosterWithStatus(rosterRows);
+  const q = String(callerQuery || '').trim().toLowerCase();
+  const q10 = last10(callerQuery || '');
+  const caller = parsed.find((c) => (q10 && c.phone10 === q10) || c.name.toLowerCase() === q || c.name.toLowerCase().includes(q));
+  if (!caller) {
+    if (sendNotice && reason === 'manual') await sendNotice(`Caller "${callerQuery}" not found in active Callers_Roster.`);
+    return 0;
+  }
+
+  const alreadyToday = todaysRowsRaw.filter((r) => (r[0] || '').trim().toLowerCase() === caller.name.toLowerCase());
+  const targetCap = Number(count) > 0 ? Number(count) : caller.cap;
+  const needed = reason === 'late_vote' ? Math.max(0, targetCap - alreadyToday.length) : targetCap;
+  if (needed <= 0) return 0;
+
+  const alreadyPhones = new Set(todaysRowsRaw.map((r) => last10(r[3] || '')).filter(Boolean));
+  const todayStr = formatISTDate();
+  const todayNum = parseDateComparable(todayStr);
+  const focusMode = (state.settings.OUTREACH_FOCUS_MODE || '').toLowerCase();
+  const focusRaw = (state.settings.OUTREACH_FOCUS_EVENT || '').toLowerCase();
+  const focusKeywords = focusRaw.split(',').map((s) => s.trim()).filter(Boolean);
+
+  const masterRows = masterRowsRaw.map((row) => Array.from({ length: 16 }, (_, idx) => (row[idx] || '').trim()));
+  const eligible = [];
+
+  for (let i = 0; i < masterRows.length; i++) {
+    const r = masterRows[i];
+    const p10 = last10(r[2]);
+    if (r[6].toLowerCase() === 'exited' || !p10 || alreadyPhones.has(p10)) continue;
+    const status = r[10] || 'Not Called';
+    const review = r[15] || '';
+    if (review.includes('✅') || review.includes('❌') || review.includes('❓')) continue;
+    const nextNum = parseDateComparable(r[13] || '');
+    const isAdminRecall = review.includes('🔁') && (nextNum === null || nextNum <= todayNum);
+    const isNew = status === 'Not Called';
+    if (!isNew && !isAdminRecall) continue;
+    if (!callerCanTakeContact(caller, r)) continue;
+
+    const hay = `${r[3]} ${r[4]} ${r[5]}`.toLowerCase();
+    const matchIdx = focusKeywords.length ? focusKeywords.findIndex((k) => hay.includes(k)) : -1;
+    const matchesFocus = matchIdx >= 0;
+    if (focusMode === 'sole' && focusKeywords.length && !matchesFocus) continue;
+
+    const sameCallerBonus = r[9] && r[9].toLowerCase() === caller.name.toLowerCase() ? -10 : 0;
+    const prio = (matchesFocus ? matchIdx : (isAdminRecall ? focusKeywords.length + 1 : focusKeywords.length + 2)) + sameCallerBonus;
+    eligible.push({ rowIndex: i, row: r, priority: prio });
+  }
+
+  eligible.sort((a, b) => a.priority - b.priority);
+  const picked = eligible.slice(0, needed);
+  if (!picked.length) {
+    if (sendNotice && reason === 'manual') await sendNotice(`No eligible unassigned contacts left for ${caller.name}.`);
+    return 0;
+  }
+
+  const rebuiltToday = todaysRowsRaw.map((r) => {
+    const copy = Array.from({ length: 8 }, (_, idx) => (r[idx] || '').trim());
+    if (copy[6] && copy[6].startsWith('http')) copy[6] = makeLogLinkFormula(copy[6]);
+    return copy;
+  });
+
+  let seq = alreadyToday.length;
+  for (const item of picked) {
+    seq++;
+    const r = item.row;
+    r[9] = caller.name;
+    masterRows[item.rowIndex] = r;
+    const shortEv = shortEventLabel(r[5]);
+    const formUrl = buildPrefilledFormUrl({ caller: caller.name, name: r[1], phone: r[2], event: shortEv });
+    const roleCollege = [r[7], r[8]].filter(Boolean).join(' — ');
+    rebuiltToday.push([caller.name, String(seq), r[1], r[2], shortEv, roleCollege, makeLogLinkFormula(formUrl), '⏳ Pending']);
+  }
+
+  await google.rewriteTab(dashId, "Todays Calls", TODAY_HEADERS, rebuiltToday, 'USER_ENTERED');
+  await google.rewriteTab(masterId, 'Master_Outreach', MASTER_HEADERS, masterRows);
+
+  const callersJid = getCallersGroupJid();
+  if (callersJid && sendGroupMentionText) {
+    const dashUrl = `https://docs.google.com/spreadsheets/d/${dashId}/edit`;
+    const tag = caller.phone10 ? `@91${caller.phone10}` : caller.name;
+    const mentions = caller.phone10 ? [`91${caller.phone10}@s.whatsapp.net`] : [];
+    const prefix = reason === 'late_vote' ? '✅ *Updated Today\'s Calls (Vote Received):*' : '📌 *Calls Allotted:*';
+    await sendGroupMentionText(callersJid, `${prefix} ${tag} (+${picked.length})
+📋 ${dashUrl}`, mentions);
+  }
+  if (sendNotice) await sendNotice(`Allotted ${picked.length} call(s) to ${caller.name} (${reason === 'late_vote' ? 'late poll vote' : 'manual'}).`);
+  return picked.length;
+}
+
+async function handleAvailabilityVote({ voterJid, pushName, selectedOptions, sendGroupMentionText = null, sendNotice = null }) {
   let votes = {};
   try { votes = JSON.parse(state.settings.OUTREACH_AVAIL_VOTES || '{}'); } catch {}
   let resolved = voterJid;
@@ -462,8 +583,22 @@ async function handleAvailabilityVote({ voterJid, pushName, selectedOptions }) {
     if (mapped) resolved = mapped;
   }
   const p10 = last10(resolved);
-  votes[p10 || voterJid] = { name: pushName || p10, days: selectedOptions || [] };
+  const days = selectedOptions || [];
+  votes[p10 || voterJid] = { name: pushName || p10, days };
   await saveSetting('OUTREACH_AVAIL_VOTES', JSON.stringify(votes), 'JSON map of caller JID to voted days');
+
+  // If voted available for TODAY after 10:05 AM, dynamically allot their calls
+  const now = getISTNow();
+  const todayName = DAYS_OF_WEEK[now.getDay()];
+  const mins = now.getHours() * 60 + now.getMinutes();
+  if (days.includes(todayName) && mins >= 605) {
+    await assignCallsToSingleCaller({
+      callerQuery: p10 || pushName,
+      sendGroupMentionText,
+      sendNotice,
+      reason: 'late_vote',
+    }).catch((e) => console.error('[Outreach LateVote]', e.message));
+  }
 }
 
 function parseRosterWithStatus(rosterRows) {
@@ -490,8 +625,8 @@ function parseRosterWithStatus(rosterRows) {
 
       const vote = votes[phone10] || voteEntries.find(([, val]) => (val.name || '').toLowerCase() === name.toLowerCase())?.[1];
       const votedToday = Boolean(vote && Array.isArray(vote.days) && vote.days.includes(todayName));
-      // Explicit poll vote overrides leave; otherwise leave skips caller
-      const availableToday = votedToday ? true : (onLeave ? false : (!hasPollVotes));
+      // Only allot to callers who voted available for today (explicit poll vote overrides leave)
+      const availableToday = votedToday;
 
       return { name, phone10, cap, allowedEvents, onLeave, leaveUntil, leaveDaysLeft, votedToday, availableToday };
     });
@@ -610,14 +745,15 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice }) {
     summaryParts.push(`${c.phone10 ? `@91${c.phone10}` : c.name} (${list.length})`);
     list.forEach((item, idx) => {
       const r = item.row;
-      const formUrl = buildPrefilledFormUrl({ caller: c.name, name: r[1], phone: r[2], event: r[5] });
+      const shortEv = shortEventLabel(r[5]);
+      const formUrl = buildPrefilledFormUrl({ caller: c.name, name: r[1], phone: r[2], event: shortEv });
       const roleCollege = [r[7], r[8]].filter(Boolean).join(' — ');
-      todaysCallsRows.push([c.name, String(idx + 1), r[1], r[2], r[5], roleCollege, formUrl, '⏳ Pending']);
+      todaysCallsRows.push([c.name, String(idx + 1), r[1], r[2], shortEv, roleCollege, makeLogLinkFormula(formUrl), '⏳ Pending']);
       masterRows[item.rowIndex] = r;
     });
   }
 
-  await google.rewriteTab(dashId, "Today's Calls", TODAY_HEADERS, todaysCallsRows);
+  await google.rewriteTab(dashId, "Todays Calls", TODAY_HEADERS, todaysCallsRows, "USER_ENTERED");
   await google.rewriteTab(masterId, 'Master_Outreach', MASTER_HEADERS, masterRows);
 
   const callersJid = getCallersGroupJid();
@@ -625,7 +761,7 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice }) {
     const dashUrl = `https://docs.google.com/spreadsheets/d/${dashId}/edit`;
     await sendGroupMentionText(
       callersJid,
-      `☀️ *Today's Calls Assigned (${todayStr}):*\n${summaryParts.join(', ')}\n\n📋 Open *Today's Calls* & tap *Log Call Link* after each call:\n${dashUrl}`,
+      `☀️ *Todays Calls Assigned (${todayStr}):*\n${summaryParts.join(', ')}\n\n📋 Open *Todays Calls* & tap *Log Call Link* after each call:\n${dashUrl}`,
       mentions
     );
   }
@@ -646,7 +782,7 @@ async function buildUnavailableProposal({ senderJid }) {
   const dashId = getDashboardSheetId();
   const [rosterRows, todaysRows] = await Promise.all([
     google.getRows(masterId, 'Callers_Roster!A2:G').catch(() => []),
-    google.getRows(dashId, "Today's Calls!A2:H").catch(() => []),
+    google.getRows(dashId, "Todays Calls!A2:H").catch(() => []),
   ]);
 
   const parsed = parseRosterWithStatus(rosterRows);
@@ -667,7 +803,7 @@ async function executeReassignment({ callerName, sendGroupMentionText, sendNotic
   const dashId = getDashboardSheetId();
   const [rosterRows, todaysRows] = await Promise.all([
     google.getRows(masterId, 'Callers_Roster!A2:G').catch(() => []),
-    google.getRows(dashId, "Today's Calls!A2:H").catch(() => []),
+    google.getRows(dashId, "Todays Calls!A2:H").catch(() => []),
   ]);
 
   const available = getAvailableCallersToday(rosterRows).filter((c) => c.name.toLowerCase() !== callerName.toLowerCase());
@@ -689,7 +825,7 @@ async function executeReassignment({ callerName, sendGroupMentionText, sendNotic
   }
 
   if (idx > 0) {
-    await google.rewriteTab(dashId, "Today's Calls", TODAY_HEADERS, todaysRows);
+    await google.rewriteTab(dashId, "Todays Calls", TODAY_HEADERS, todaysRows);
     const mentions = [];
     const tags = [];
     for (const [name, cnt] of newlyAssigned.entries()) {
@@ -716,7 +852,7 @@ async function syncFormResponsesAndReport({ sendNotice, sendReport = false, send
   const [formRows, masterRowsRaw, todaysRows] = await Promise.all([
     google.getRows(masterId, 'Form Responses 1!A2:J').catch(() => []),
     google.getRows(masterId, 'Master_Outreach!A2:P').catch(() => []),
-    google.getRows(dashId, "Today's Calls!A2:H").catch(() => []),
+    google.getRows(dashId, "Todays Calls!A2:H").catch(() => []),
   ]);
 
   const masterRows = masterRowsRaw.map((row) => Array.from({ length: 16 }, (_, idx) => (row[idx] || '').trim()));
@@ -793,7 +929,7 @@ async function syncFormResponsesAndReport({ sendNotice, sendReport = false, send
     await google.rewriteTab(masterId, 'Master_Outreach', MASTER_HEADERS, masterRows);
   }
   if (todaysUpdated > 0) {
-    await google.rewriteTab(dashId, "Today's Calls", TODAY_HEADERS, todaysRows);
+    await google.rewriteTab(dashId, "Todays Calls", TODAY_HEADERS, todaysRows);
   }
 
   const pendingAdminReview = masterRows.filter(
@@ -969,6 +1105,7 @@ module.exports = {
   sendWeeklyAvailabilityPoll,
   handleAvailabilityVote,
   assignDailyCalls,
+  assignCallsToSingleCaller,
   buildUnavailableProposal,
   executeReassignment,
   syncFormResponsesAndReport,
