@@ -1,7 +1,7 @@
 const { formatISTDate, normalizePhone, getISTNow } = require('./config');
 const google = require('./google');
 const db = require('./db');
-const { state, saveSetting } = require('./state');
+const { state, saveSetting, saveActivePoll } = require('./state');
 
 const DEFAULT_MASTER_OUTREACH_ID = '1PhV_QxyRAt1CkMr1CHRndl8DkAZMueId5vq221R6H9g';
 const DEFAULT_TEAM_DASHBOARD_ID = '1VDxAor3uOcIVAi37DVgqOMiGMUBlAS8d5qH_N90rYtU';
@@ -515,6 +515,20 @@ async function sendWeeklyAvailabilityPoll({ sendPoll, sendNotice }) {
   if (sent?.key?.id) {
     const secretBuf = sent.message?.messageContextInfo?.messageSecret;
     const secretB64 = secretBuf ? Buffer.from(secretBuf).toString('base64') : '';
+    const nowMs = Date.now();
+    await saveActivePoll({
+      pollMsgId: sent.key.id,
+      category: 'outreach_avail',
+      groupJid: callersJid,
+      targetSheetId: getOutreachSheetId(),
+      targetTab: 'Callers_Roster',
+      targetDate: formatISTDate(),
+      sessionName: 'Weekly Call Availability',
+      options,
+      secret: secretB64,
+      createdAt: nowMs,
+      expiresAt: nowMs + 8 * 86400000,
+    });
     await saveSetting('OUTREACH_AVAIL_POLL_ID', sent.key.id, 'Active weekly caller availability poll');
     await saveSetting('OUTREACH_AVAIL_POLL_SECRET', secretB64, 'Message secret for decrypting availability poll votes');
     await saveSetting('OUTREACH_AVAIL_OPTIONS', JSON.stringify(options), 'Dated options for active availability poll');

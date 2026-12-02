@@ -176,17 +176,27 @@ function buildFallbackPollMsg(poll) {
 }
 
 function tryDecryptVote(pu, msg, poll) {
+  const meId = sock.user?.id || sock.authState?.creds?.me?.id;
+  const meLid = sock.user?.lid || sock.authState?.creds?.me?.lid;
+  const myPhone = normalizePhone(meId);
+  const knownMyLids = myPhone
+    ? state.members.filter((m) => m.lid && normalizePhone(m.phoneJid) === myPhone).map((m) => m.lid)
+    : [];
+
   const creators = [...new Set([
     pu.pollCreationMessageKey?.participant,
-    sock.user?.id,
-    sock.user?.lid,
+    meId,
+    meLid,
+    ...knownMyLids,
   ].filter(Boolean).map((j) => jidNormalizedUser(j)))];
 
   const voters = [...new Set([
-    msg.key.fromMe ? sock.user?.id : null,
-    msg.key.fromMe ? sock.user?.lid : null,
+    msg.key.fromMe ? meId : null,
+    msg.key.fromMe ? meLid : null,
+    ...(msg.key.fromMe ? knownMyLids : []),
     msg.key.participant,
     msg.key.participantAlt,
+    msg.participant,
     msg.key.remoteJid,
   ].filter(Boolean).map((j) => jidNormalizedUser(j)))];
 
@@ -485,25 +495,34 @@ async function startWhatsApp({ manual = false } = {}) {
           const pu = inner.pollUpdateMessage;
           const pollId = pu.pollCreationMessageKey?.id;
 
-          if (pollId && pollId === state.settings.OUTREACH_AVAIL_POLL_ID && state.settings.OUTREACH_AVAIL_POLL_SECRET) {
-            let savedOpts = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-            try {
-              const parsed = JSON.parse(state.settings.OUTREACH_AVAIL_OPTIONS || '[]');
-              if (Array.isArray(parsed) && parsed.length) savedOpts = parsed;
-            } catch {}
-            const fakePoll = { secret: state.settings.OUTREACH_AVAIL_POLL_SECRET, options: savedOpts };
-            const { decrypted, voterJid } = tryDecryptVote(pu, msg, fakePoll);
-            const selectedHashes = (decrypted?.selectedOptions || []).map((b) => Buffer.from(b).toString('hex'));
-            const pickedDays = savedOpts.filter((opt) =>
-              selectedHashes.includes(crypto.createHash('sha256').update(opt).digest('hex'))
-            );
-            await outreachMaster.handleAvailabilityVote({
-              voterJid,
-              pushName: msg.pushName || '',
-              selectedOptions: pickedDays,
-              sendGroupMentionText,
-              sendNotice: (t) => telegram.sendTopicAlert('outreach', t),
-            });
+          const activeOutreachPoll = state.activePolls.get(pollId);
+          if (pollId && (pollId === state.settings.OUTREACH_AVAIL_POLL_ID || activeOutreachPoll?.category === 'outreach_avail')) {
+            let savedOpts = activeOutreachPoll?.options || ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+            if (!activeOutreachPoll?.options?.length) {
+              try {
+                const parsed = JSON.parse(state.settings.OUTREACH_AVAIL_OPTIONS || '[]');
+                if (Array.isArray(parsed) && parsed.length) savedOpts = parsed;
+              } catch {}
+            }
+            const secret = activeOutreachPoll?.secret || state.settings.OUTREACH_AVAIL_POLL_SECRET;
+            if (secret) {
+              try {
+                const { decrypted, voterJid } = tryDecryptVote(pu, msg, { secret, options: savedOpts });
+                const selectedHashes = (decrypted?.selectedOptions || []).map((b) => Buffer.from(b).toString('hex'));
+                const pickedDays = savedOpts.filter((opt) =>
+                  selectedHashes.includes(crypto.createHash('sha256').update(opt).digest('hex'))
+                );
+                await outreachMaster.handleAvailabilityVote({
+                  voterJid,
+                  pushName: msg.pushName || '',
+                  selectedOptions: pickedDays,
+                  sendGroupMentionText,
+                  sendNotice: (t) => telegram.sendTopicAlert('outreach', t),
+                });
+              } catch (e) {
+                console.warn('[Outreach Vote Decrypt Skip]', e.message);
+              }
+            }
             continue;
           }
 
