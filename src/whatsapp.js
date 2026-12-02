@@ -570,7 +570,11 @@ async function startWhatsApp({ manual = false } = {}) {
           if (state.settings.EMERGENCY_STOP === 'TRUE') continue;
           if (key.id === state.settings.OUTREACH_AVAIL_POLL_ID) {
             const pollMsg = await db.getSentMessage(key);
-            const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+            let days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+            try {
+              const savedOpts = JSON.parse(state.settings.OUTREACH_AVAIL_OPTIONS || '[]');
+              if (Array.isArray(savedOpts) && savedOpts.length) days = savedOpts;
+            } catch {}
             const agg = getAggregateVotesInPollMessage({
               message: pollMsg || { pollCreationMessageV3: { options: days.map((o) => ({ optionName: o })) } },
               pollUpdates: update.pollUpdates,

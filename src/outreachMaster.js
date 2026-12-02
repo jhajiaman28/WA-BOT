@@ -458,22 +458,55 @@ async function cleanExitedMembers({ target = 'all', sendNotice }) {
   return moved;
 }
 
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function formatOptionDate(d) {
+  const dayName = DAYS_OF_WEEK[d.getDay()];
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mon = SHORT_MONTHS[d.getMonth()];
+  return `${dayName} (${dd} ${mon})`;
+}
+
+function buildDatedWeekOptions(now = getISTNow()) {
+  const startOffset = now.getHours() < 14 ? 0 : 1; // < 2:00 PM includes today; >= 2:00 PM starts tomorrow
+  const opts = [];
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(now.getTime() + (startOffset + i) * 86400000);
+    opts.push(formatOptionDate(d));
+  }
+  return opts;
+}
+
+function matchesTodayOption(selectedDays = [], now = getISTNow()) {
+  if (!Array.isArray(selectedDays) || !selectedDays.length) return false;
+  const todayExact = formatOptionDate(now);
+  const todayShort = `${String(now.getDate()).padStart(2, '0')} ${SHORT_MONTHS[now.getMonth()]}`;
+  const todayName = DAYS_OF_WEEK[now.getDay()];
+  return selectedDays.some((opt) => {
+    const s = String(opt || '');
+    if (s.includes('(')) return s === todayExact || s.includes(todayShort);
+    return s === todayName;
+  });
+}
+
 async function sendWeeklyAvailabilityPoll({ sendPoll, sendNotice }) {
   const callersJid = getCallersGroupJid();
   if (!callersJid) {
     if (sendNotice) await sendNotice('CALLERS_GROUP_JID is not set in Master Sheet Settings.');
     return;
   }
+  const options = buildDatedWeekOptions(getISTNow());
   const payload = {
-    question: '📅 Weekly Call Availability — Select all days you can make outreach calls (you can update anytime):',
-    options: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
+    question: '📅 Weekly Call Availability',
+    options,
     selectableCount: 7,
   };
   const sent = await sendPoll(callersJid, payload);
   if (sent?.key?.id) {
     await saveSetting('OUTREACH_AVAIL_POLL_ID', sent.key.id, 'Active weekly caller availability poll');
+    await saveSetting('OUTREACH_AVAIL_OPTIONS', JSON.stringify(options), 'Dated options for active availability poll');
     await saveSetting('OUTREACH_AVAIL_VOTES', '{}', 'JSON map of caller JID to voted days');
-    if (sendNotice) await sendNotice('Posted Weekly Caller Availability Poll in Callers Team group.');
+    if (sendNotice) await sendNotice(`Posted Weekly Call Availability Poll (${options[0]} -> ${options[6]}).`);
   }
 }
 
@@ -591,7 +624,7 @@ async function handleAvailabilityVote({ voterJid, pushName, selectedOptions, sen
   const now = getISTNow();
   const todayName = DAYS_OF_WEEK[now.getDay()];
   const mins = now.getHours() * 60 + now.getMinutes();
-  if (days.includes(todayName) && mins >= 605) {
+  if (matchesTodayOption(days, now) && mins >= 605) {
     await assignCallsToSingleCaller({
       callerQuery: p10 || pushName,
       sendGroupMentionText,
@@ -624,7 +657,7 @@ function parseRosterWithStatus(rosterRows) {
       const leaveDaysLeft = onLeave ? Math.max(1, daysUntilDate(leaveUntil)) : 0;
 
       const vote = votes[phone10] || voteEntries.find(([, val]) => (val.name || '').toLowerCase() === name.toLowerCase())?.[1];
-      const votedToday = Boolean(vote && Array.isArray(vote.days) && vote.days.includes(todayName));
+      const votedToday = Boolean(vote && matchesTodayOption(vote.days, getISTNow()));
       // Only allot to callers who voted available for today (explicit poll vote overrides leave)
       const availableToday = votedToday;
 
