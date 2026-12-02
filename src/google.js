@@ -148,9 +148,10 @@ async function createTabIfMissing(spreadsheetId, tabName) {
 
 async function rewriteTab(spreadsheetId, tabName, headers, rows, valueInputOption = 'RAW') {
   const sheets = initSheetsClient();
+  const safeTab = `'${String(tabName).replace(/'/g, "''")}'`;
   const allRows = [headers, ...rows];
-  await sheets.spreadsheets.values.clear({ spreadsheetId, range: `${tabName}!A:Z` });
-  await updateRange(spreadsheetId, `${tabName}!A1`, allRows, 'RAW');
+  await sheets.spreadsheets.values.clear({ spreadsheetId, range: `${safeTab}!A:Z` });
+  await updateRange(spreadsheetId, `${safeTab}!A1`, allRows, valueInputOption);
 }
 
 
