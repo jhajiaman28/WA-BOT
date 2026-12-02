@@ -20,7 +20,7 @@ const MASTER_HEADERS = [
 ];
 const TODAY_HEADERS = [
   'Caller', 'S. No.', 'Contact Name', 'Phone', 'Event',
-  'Role / College', 'Log Call', 'Status',
+  'Role / College', 'Response', 'Status',
 ];
 const DAYS_OF_WEEK = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 let dirCache = { map: new Map(), skipped: [], fetchedAt: 0 };
@@ -89,6 +89,102 @@ function pickBetterName(a = '', b = '') {
   if (invalid(ca)) return cb;
   if (invalid(cb)) return ca;
   return cb.length > ca.length ? cb : ca;
+}
+
+const FEMALE_CALLERS = new Set(['anisha', 'estuti', 'aparna', 'priti', 'preeti', 'anju', 'luxmi', 'laxmi', 'jyoti', 'diksha', 'deeksha', 'sarika']);
+const MALE_CALLERS = new Set(['aman', 'amit', 'saksham', 'himanshu', 'shiv', 'vishnukant', 'kartikey', 'ankit', 'harsh', 'sagar']);
+
+const FEMALE_NAMES_EXACT = new Set([
+  'aashi', 'aashita', 'akanksha', 'akriti', 'alisha', 'amisha', 'anchal', 'ananya', 'anjali', 'anisha',
+  'anju', 'ankita', 'annapurna', 'anupriya', 'anushka', 'aparna', 'aqsa', 'aradhana', 'archita', 'arshika',
+  'arshiya', 'aruna', 'astha', 'avni', 'ayushi', 'ayushma', 'bhavya', 'charul', 'deepa', 'deepika',
+  'diksha', 'deeksha', 'divya', 'divyanshi', 'dua', 'dujika', 'eraf', 'estuti', 'firnaz', 'gunjan',
+  'harshita', 'hera', 'hira', 'ishika', 'jahnvi', 'jyoti', 'kajal', 'kalpana', 'kanak', 'kanchan',
+  'khadeeja', 'khushboo', 'khushi', 'kirti', 'kirtika', 'komal', 'kratika', 'kriti', 'kritika', 'kushum',
+  'kusum', 'lakshanya', 'laxmi', 'lubna', 'luxmi', 'maanya', 'madhavi', 'maneesha', 'mansi', 'marziya',
+  'meenal', 'mithu', 'mona', 'muskan', 'neelam', 'neetu', 'neha', 'nisha', 'nitu', 'palak',
+  'pankhuri', 'parul', 'pinky', 'pooja', 'poonam', 'prachi', 'pragati', 'pragya', 'pranshi', 'pratigya',
+  'pratima', 'pratistha', 'preeti', 'prerna', 'pretty', 'priti', 'priya', 'priyanka', 'radha', 'ragini',
+  'rashmi', 'rekha', 'riddhima', 'riddhishri', 'rishita', 'ritika', 'ritu', 'riya', 'rochana', 'rosi',
+  'sadia', 'sakshi', 'saloni', 'salony', 'samayra', 'sameeksha', 'sanghamitra', 'sanskriti', 'sarah', 'sarika',
+  'sarita', 'saumya', 'savera', 'seema', 'shanvi', 'shavi', 'shelly', 'shikha', 'shilpi', 'shivangi',
+  'shivani', 'shradha', 'shraddha', 'shreya', 'shrijal', 'shruti', 'shubhanshi', 'shweta', 'simran', 'siya',
+  'sneha', 'snehlata', 'snigdha', 'sonali', 'somya', 'srashti', 'srishti', 'sukriti', 'suman', 'sunaina',
+  'sunita', 'surabhi', 'surbhi', 'swastika', 'swati', 'sweta', 'tajalli', 'tamanna', 'tamannaah', 'trapti',
+  'ujjawala', 'uma', 'utpreksha', 'vaibhavi', 'vaishanavi', 'vaishnavi', 'vandana', 'varsha', 'vershika', 'vibha',
+  'yukti',
+]);
+
+const MALE_NAMES_EXACT = new Set([
+  'aadi', 'abdul', 'abhay', 'abhi', 'abhinesh', 'abhishek', 'abhiyan', 'adarsh', 'adesh', 'aditya',
+  'ajaruddin', 'ajay', 'ajeet', 'akash', 'akhilesh', 'akshat', 'akshay', 'alok', 'aman', 'amardeep',
+  'amit', 'anand', 'animesh', 'ankit', 'ankur', 'ankush', 'anmol', 'ansh', 'anshuman', 'anuj',
+  'anupam', 'anurag', 'arabind', 'arjun', 'arpan', 'arpit', 'arunesh', 'arush', 'aryan', 'aryansh',
+  'ashish', 'ashraf', 'ashutosh', 'ashwani', 'atul', 'avdhesh', 'avinash', 'avnish', 'awdhesh', 'ayush',
+  'bhavesh', 'bhoopendra', 'bhuwan', 'chandan', 'deepak', 'devendra', 'devesh', 'dhananjay', 'dinesh', 'durgesh',
+  'gauransh', 'gaurav', 'gyan', 'hari', 'harsh', 'harshit', 'hassan', 'hemant', 'himanshu', 'imran',
+  'ishan', 'ishant', 'jai', 'jatin', 'jignesh', 'jigyasu', 'joydeep', 'kaif', 'karan', 'kartikey',
+  'khushal', 'kirtivan', 'krish', 'krishna', 'kshitij', 'kshitiz', 'kuldeep', 'kumar', 'kush', 'lakshya',
+  'lokesh', 'madhur', 'mahendra', 'manas', 'mandeep', 'manish', 'manvendra', 'martin', 'mayank', 'mohit',
+  'mudit', 'muhammad', 'mukesh', 'mukul', 'nadeem', 'naitik', 'naman', 'naveen', 'navneet', 'neil',
+  'nikhil', 'nimish', 'nitesh', 'om', 'omkar', 'pankaj', 'paras', 'parv', 'pawan', 'piyush',
+  'prabh', 'prakhar', 'pranjal', 'pranjul', 'prashant', 'prateek', 'pratham', 'pravesh', 'prerit', 'priyanshu',
+  'pulkit', 'pushpendra', 'qamruzzama', 'radhey', 'rahul', 'raj', 'rajkumar', 'rajneesh', 'rajni', 'ramakant',
+  'ravi', 'rishi', 'rishit', 'ritin', 'rituj', 'rituraj', 'rohit', 'roshan', 'saarim', 'sachin',
+  'sagar', 'saharsh', 'sahil', 'saksham', 'salman', 'sambhav', 'sameer', 'sanjay', 'sanjeet', 'santosh',
+  'sarthak', 'satwik', 'satya', 'satyam', 'saurabh', 'shadab', 'shafaiz', 'shailendra', 'shashwat', 'shekhar',
+  'shishir', 'shiv', 'shivam', 'shivang', 'shivanshu', 'shobhit', 'shreshth', 'shreyansh', 'shreyash', 'shreyhan',
+  'shubh', 'shubham', 'siddharth', 'soham', 'soumen', 'sourabh', 'subhash', 'subrat', 'sudhanshu', 'sudheer',
+  'sujeet', 'sumit', 'sunil', 'suraj', 'suryansh', 'sushil', 'swastik', 'taha', 'tanmay', 'tanuj',
+  'tejasv', 'tulsidas', 'tushar', 'ujjwal', 'umakant', 'umang', 'upendra', 'utkarsh', 'vaibhav', 'vansh',
+  'vedang', 'vedansh', 'vighnesh', 'vikas', 'vinay', 'vineet', 'vinit', 'vipin', 'vipul', 'virat',
+  'vishal', 'vishnu', 'vishnukant', 'vivek', 'waqas', 'yajat', 'yash', 'yatharth', 'yogesh',
+]);
+
+function getCallerGender(name = '') {
+  const first = String(name || '').trim().toLowerCase().split(/\s+/)[0] || '';
+  if (FEMALE_CALLERS.has(first)) return 'F';
+  if (MALE_CALLERS.has(first)) return 'M';
+  return 'U';
+}
+
+function inferContactGender(name = '') {
+  const raw = String(name || '').trim();
+  if (!raw || raw === '(Pending Name)') return 'U';
+  const cleaned = raw.replace(/^[~\s.]+/, '').replace(/(dr|mr|mrs|ms|miss|er|p2|s2|t2|q2|r2|n)\.?/gi, ' ').trim();
+  const tokens = cleaned.toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean);
+  if (!tokens.length) return 'U';
+  if (/(ma'?am|mrs|miss|ms|kumari|devi)/i.test(raw)) return 'F';
+  if (/(sir|mr|bhai|boss)/i.test(raw)) return 'M';
+  const first = tokens[0];
+  if (FEMALE_NAMES_EXACT.has(first)) return 'F';
+  if (MALE_NAMES_EXACT.has(first)) return 'M';
+  // Check second token if first is an initial/prefix
+  if (tokens[1]) {
+    if (FEMALE_NAMES_EXACT.has(tokens[1])) return 'F';
+    if (MALE_NAMES_EXACT.has(tokens[1])) return 'M';
+  }
+  return 'U';
+}
+
+function contactSortName(name = '') {
+  const s = String(name || '').trim();
+  if (!s || s === '(Pending Name)') return 'zzzzzz';
+  return s.replace(/^[~\s.]+/, '').toLowerCase();
+}
+
+function genderPreferenceRank(callerGender, contactGender) {
+  if (callerGender === 'F') {
+    if (contactGender === 'F') return 0;
+    if (contactGender === 'U') return 1;
+    return 2;
+  }
+  if (callerGender === 'M') {
+    if (contactGender === 'M') return 0;
+    if (contactGender === 'U') return 1;
+    return 2;
+  }
+  return contactGender === 'U' ? 0 : 1;
 }
 
 function shortEventLabel(raw = '') {
@@ -596,7 +692,7 @@ async function assignCallsToSingleCaller({ callerQuery, count = null, sendGroupM
     eligible.push({ rowIndex: i, row: r, priority: prio });
   }
 
-  eligible.sort((a, b) => a.priority - b.priority);
+  eligible.sort((a, b) => a.priority - b.priority || contactSortName(a.row[1]).localeCompare(contactSortName(b.row[1])));
   const picked = eligible.slice(0, needed);
   if (!picked.length) {
     if (sendNotice && reason === 'manual') await sendNotice(`No eligible unassigned contacts left for ${caller.name}.`);
@@ -605,7 +701,7 @@ async function assignCallsToSingleCaller({ callerQuery, count = null, sendGroupM
 
   const rebuiltToday = todaysRowsRaw.map((r) => {
     const copy = Array.from({ length: 8 }, (_, idx) => (r[idx] || '').trim());
-    if (copy[6] && copy[6].startsWith('http')) copy[6] = makeLogLinkFormula(copy[6]);
+    
     return copy;
   });
 
@@ -618,7 +714,7 @@ async function assignCallsToSingleCaller({ callerQuery, count = null, sendGroupM
     const shortEv = shortEventLabel(r[5]);
     const formUrl = buildPrefilledFormUrl({ caller: caller.name, name: r[1], phone: r[2], event: shortEv });
     const roleCollege = [r[7], r[8]].filter(Boolean).join(' — ');
-    rebuiltToday.push([caller.name, String(seq), r[1], r[2], shortEv, roleCollege, makeLogLinkFormula(formUrl), '⏳ Pending']);
+    rebuiltToday.push([caller.name, String(seq), r[1], r[2], shortEv, roleCollege, formUrl, '⏳ Pending']);
   }
 
   await google.rewriteTab(dashId, "Todays Calls", TODAY_HEADERS, rebuiltToday, 'USER_ENTERED');
@@ -626,7 +722,7 @@ async function assignCallsToSingleCaller({ callerQuery, count = null, sendGroupM
 
   const callersJid = getCallersGroupJid();
   if (callersJid && sendGroupMentionText) {
-    const dashUrl = `https://docs.google.com/spreadsheets/d/${dashId}/edit`;
+    const dashUrl = `https://docs.google.com/spreadsheets/d/${dashId}/view`;
     const tag = caller.phone10 ? `@91${caller.phone10}` : caller.name;
     const mentions = caller.phone10 ? [`91${caller.phone10}@s.whatsapp.net`] : [];
     const prefix = reason === 'late_vote' ? '✅ *Updated Today\'s Calls (Vote Received):*' : '📌 *Calls Allotted:*';
@@ -786,7 +882,12 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice, targetDateOb
     return;
   }
 
-  eligible.sort((a, b) => a.priority - b.priority);
+  const cgSingle = getCallerGender(caller.name);
+  eligible.sort((a, b) =>
+    a.priority - b.priority
+    || genderPreferenceRank(cgSingle, inferContactGender(a.row[1])) - genderPreferenceRank(cgSingle, inferContactGender(b.row[1]))
+    || contactSortName(a.row[1]).localeCompare(contactSortName(b.row[1]))
+  );
 
   const assignedByCaller = new Map(availableCallers.map((c) => [c.name, []]));
   const remainingQueue = [];
@@ -804,26 +905,40 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice, targetDateOb
     }
   }
 
-  const restrictedFirst = [
-    ...remainingQueue.filter((item) => isRestrictedContact(item.row)),
-    ...remainingQueue.filter((item) => !isRestrictedContact(item.row)),
-  ];
-  let ptr = 0;
-  for (const item of restrictedFirst) {
-    const restricted = isRestrictedContact(item.row);
-    const pool = restricted
-      ? availableCallers.filter((c) => callerMatchesPriorityEvent(c, item.row))
-      : availableCallers;
-    if (!pool.length) continue;
-    let attempts = 0;
-    while (attempts < pool.length) {
-      const c = pool[ptr % pool.length];
-      ptr++;
-      attempts++;
-      if (assignedByCaller.get(c.name).length < c.cap) {
-        item.row[9] = c.name;
-        assignedByCaller.get(c.name).push(item);
-        break;
+  // Assign round-robin by caller while picking best alphabetical + gender-matched contact (own gender -> unknown -> opposite)
+  const usedIndices = new Set();
+  const restrictedPool = remainingQueue.filter((item) => isRestrictedContact(item.row));
+  const generalPool = remainingQueue.filter((item) => !isRestrictedContact(item.row));
+
+  const pickBestForCaller = (caller, candidates) => {
+    const cg = getCallerGender(caller.name);
+    let best = null;
+    let bestScore = Infinity;
+    for (const item of candidates) {
+      if (usedIndices.has(item.rowIndex)) continue;
+      const gRank = genderPreferenceRank(cg, inferContactGender(item.row[1]));
+      const score = item.priority * 10 + gRank;
+      if (score < bestScore) {
+        bestScore = score;
+        best = item;
+      }
+    }
+    return best;
+  };
+
+  let progress = true;
+  while (progress) {
+    progress = false;
+    for (const c of availableCallers) {
+      if (assignedByCaller.get(c.name).length >= c.cap) continue;
+      const hasPrioEvents = (c.allowedEvents || []).length > 0;
+      let picked = hasPrioEvents ? pickBestForCaller(c, restrictedPool.filter((it) => callerMatchesPriorityEvent(c, it.row))) : null;
+      if (!picked) picked = pickBestForCaller(c, generalPool);
+      if (picked) {
+        usedIndices.add(picked.rowIndex);
+        picked.row[9] = c.name;
+        assignedByCaller.get(c.name).push(picked);
+        progress = true;
       }
     }
   }
@@ -845,7 +960,7 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice, targetDateOb
       const shortEv = shortEventLabel(r[5]);
       const formUrl = buildPrefilledFormUrl({ caller: c.name, name: r[1], phone: r[2], event: shortEv });
       const roleCollege = [r[7], r[8]].filter(Boolean).join(' — ');
-      todaysCallsRows.push([c.name, String(idx + 1), r[1], r[2], shortEv, roleCollege, makeLogLinkFormula(formUrl), '⏳ Pending']);
+      todaysCallsRows.push([c.name, String(idx + 1), r[1], r[2], shortEv, roleCollege, formUrl, '⏳ Pending']);
       masterRows[item.rowIndex] = r;
     });
   }
@@ -855,7 +970,7 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice, targetDateOb
 
   const callersJid = getCallersGroupJid();
   if (callersJid && sendGroupMentionText && summaryParts.length) {
-    const dashUrl = `https://docs.google.com/spreadsheets/d/${dashId}/edit`;
+    const dashUrl = `https://docs.google.com/spreadsheets/d/${dashId}/view`;
     await sendGroupMentionText(
       callersJid,
       `☀️ *Todays Calls Assigned (${todayStr}):*\n${summaryParts.join(', ')}\n\n📋 Open *Todays Calls* & tap *Log Call Link* after each call:\n${dashUrl}`,
