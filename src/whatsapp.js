@@ -470,6 +470,11 @@ async function startWhatsApp({ manual = false } = {}) {
         if (!msg.message) continue;
         harvestLidFromMessage(msg);
 
+        const inner = msg.message.ephemeralMessage?.message
+          || msg.message.deviceSentMessage?.message
+          || msg.message.viewOnceMessage?.message
+          || msg.message;
+
 
         if (inner.pollCreationMessage || inner.pollCreationMessageV3) {
           await db.saveSentMessage(msg.key, inner);
@@ -517,10 +522,6 @@ async function startWhatsApp({ manual = false } = {}) {
 
         if (state.sentMsgIds.has(msg.key.id)) continue;
 
-        const inner = msg.message.ephemeralMessage?.message
-          || msg.message.deviceSentMessage?.message
-          || msg.message.viewOnceMessage?.message
-          || msg.message;
         const text = inner.conversation
           || inner.extendedTextMessage?.text
           || inner.editedMessage?.message?.protocolMessage?.editedMessage?.conversation
