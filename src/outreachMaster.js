@@ -468,11 +468,21 @@ function formatOptionDate(d) {
 }
 
 function buildDatedWeekOptions(now = getISTNow()) {
-  const startOffset = now.getHours() < 14 ? 0 : 1; // < 2:00 PM includes today; >= 2:00 PM starts tomorrow
   const opts = [];
-  for (let i = 0; i < 7; i++) {
-    const d = new Date(now.getTime() + (startOffset + i) * 86400000);
-    opts.push(formatOptionDate(d));
+  // Sunday automated/manual poll always asks for upcoming Monday -> Sunday (7 days)
+  if (now.getDay() === 0) {
+    for (let i = 1; i <= 7; i++) {
+      opts.push(formatOptionDate(new Date(now.getTime() + i * 86400000)));
+    }
+    return opts;
+  }
+  const startOffset = now.getHours() < 14 ? 0 : 1; // < 2:00 PM starts today; >= 2:00 PM starts tomorrow
+  const startDate = new Date(now.getTime() + startOffset * 86400000);
+  const startDay = startDate.getDay(); // 0=Sun, 1=Mon .. 6=Sat
+  // Always stop at coming Sunday; if only Sunday is left (Sat >=2PM), include upcoming week through next Sunday
+  const totalDays = startDay === 0 ? 8 : (8 - startDay);
+  for (let i = 0; i < totalDays; i++) {
+    opts.push(formatOptionDate(new Date(startDate.getTime() + i * 86400000)));
   }
   return opts;
 }
@@ -499,14 +509,14 @@ async function sendWeeklyAvailabilityPoll({ sendPoll, sendNotice }) {
   const payload = {
     question: '📅 Weekly Call Availability',
     options,
-    selectableCount: 7,
+    selectableCount: options.length,
   };
   const sent = await sendPoll(callersJid, payload);
   if (sent?.key?.id) {
     await saveSetting('OUTREACH_AVAIL_POLL_ID', sent.key.id, 'Active weekly caller availability poll');
     await saveSetting('OUTREACH_AVAIL_OPTIONS', JSON.stringify(options), 'Dated options for active availability poll');
     await saveSetting('OUTREACH_AVAIL_VOTES', '{}', 'JSON map of caller JID to voted days');
-    if (sendNotice) await sendNotice(`Posted Weekly Call Availability Poll (${options[0]} -> ${options[6]}).`);
+    if (sendNotice) await sendNotice(`Posted Weekly Call Availability Poll (${options[0]} -> ${options[options.length - 1]}).`);
   }
 }
 
