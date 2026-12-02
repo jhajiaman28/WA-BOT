@@ -418,7 +418,6 @@ async function startWhatsApp({ manual = false } = {}) {
           await db.clearPostgresAuth('primary');
         } else {
           fs.rmSync({ recursive: true, force: true });
-          await google.clearAuthInSheet();
         }
         await telegram.sendAdminAlert('<b>WhatsApp Logged Out.</b> Cleared stale session — send /qr to re-link.').catch(() => {});
         scheduleReconnect(5000);
@@ -471,13 +470,14 @@ async function startWhatsApp({ manual = false } = {}) {
         if (!msg.message) continue;
         harvestLidFromMessage(msg);
 
-        if (msg.message.pollCreationMessage || msg.message.pollCreationMessageV3) {
-          await db.saveSentMessage(msg.key, msg.message);
+
+        if (inner.pollCreationMessage || inner.pollCreationMessageV3) {
+          await db.saveSentMessage(msg.key, inner);
         }
 
-        if (msg.message.pollUpdateMessage) {
+        if (inner.pollUpdateMessage) {
           if (state.settings.EMERGENCY_STOP === 'TRUE') continue;
-          const pu = msg.message.pollUpdateMessage;
+          const pu = inner.pollUpdateMessage;
           const pollId = pu.pollCreationMessageKey?.id;
 
           if (pollId && pollId === state.settings.OUTREACH_AVAIL_POLL_ID && state.settings.OUTREACH_AVAIL_POLL_SECRET) {
@@ -723,7 +723,6 @@ module.exports = {
       await db.clearPostgresAuth('primary');
     } else {
       fs.rmSync({ recursive: true, force: true });
-      await google.clearAuthInSheet();
     }
     hasSentQrAlert = false;
     await startWhatsApp({ manual: true });

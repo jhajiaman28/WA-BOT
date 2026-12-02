@@ -298,7 +298,6 @@ async function gracefulShutdown(sig) {
   try { telegram.stopTelegram(); } catch {}
   try { wa.stopWhatsApp(); } catch {}
   if (!db.isDbReady()) {
-    try { await google.syncAuthToSheet(); } catch (e) { console.error('[SHUTDOWN] Legacy sync:', e.message); }
   }
   try { await db.closeDb(); } catch {}
   process.exit(0);

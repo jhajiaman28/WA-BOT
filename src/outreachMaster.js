@@ -637,6 +637,10 @@ async function handleAvailabilityVote({ voterJid, pushName, selectedOptions, sen
     delete votes[key];
   }
   await saveSetting('OUTREACH_AVAIL_VOTES', JSON.stringify(votes), 'JSON map of caller JID to voted days');
+  console.log(`[Outreach Vote] ${pushName || key}: ${days.length ? days.join(', ') : '(unvoted)'}`);
+  if (sendNotice) {
+    await sendNotice(`🗳️ Availability vote saved: ${pushName || key} -> ${days.length ? days.join(', ') : 'Cleared'}`).catch(() => {});
+  }
 
   // If voted available for TODAY after 10:05 AM, dynamically allot their calls
   const now = getISTNow();
@@ -700,7 +704,16 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice, targetDateOb
     return;
   }
 
-  const refDate = targetDateObj || getISTNow();
+  let refDate = targetDateObj || getISTNow();
+  if (!targetDateObj) {
+    try {
+      const savedOpts = JSON.parse(state.settings.OUTREACH_AVAIL_OPTIONS || '[]');
+      if (Array.isArray(savedOpts) && savedOpts.length && !matchesTodayOption(savedOpts, refDate)) {
+        const tom = new Date(refDate.getTime() + 86400000);
+        if (matchesTodayOption(savedOpts, tom)) refDate = tom;
+      }
+    } catch {}
+  }
   const availableCallers = getAvailableCallersToday(rosterRows, refDate);
   if (!availableCallers.length) {
     let votes = {};

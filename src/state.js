@@ -144,7 +144,7 @@ async function saveSetting(key, value, desc = '') {
   const rows = await google.getRows(MASTER_SHEET_ID, 'Settings!A2:A');
   const idx = rows.findIndex((r) => (r[0] || '').trim() === key);
   if (idx >= 0) {
-    await google.updateRange(MASTER_SHEET_ID, `Settings!B${idx + 2}`, [[String(value)]]);
+    await google.updateRange(MASTER_SHEET_ID, `Settings!B${idx + 2}`, [[String(value)]], 'RAW');
   } else {
     await google.appendRow(MASTER_SHEET_ID, 'Settings', [key, String(value), desc]);
   }
