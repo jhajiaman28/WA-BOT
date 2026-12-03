@@ -765,7 +765,8 @@ async function _assignCallsToSingleCallerImpl({ callerQuery, count = null, sendG
 
   const callersJid = getCallersGroupJid();
   if (callersJid && sendGroupMentionText) {
-    const dashUrl = `https://docs.google.com/spreadsheets/d/${dashId}/view`;
+    const baseUrl = (process.env.RENDER_EXTERNAL_URL || 'https://wa-bot-kuhh.onrender.com').replace(/\/$/, '');
+    const dashUrl = `${baseUrl}/calls`;
     const tag = caller.phone10 ? `@91${caller.phone10}` : caller.name;
     const mentions = caller.phone10 ? [`91${caller.phone10}@s.whatsapp.net`] : [];
     const prefix = reason === 'late_vote' ? '✅ *Updated Today\'s Calls (Vote Received):*' : '📌 *Calls Allotted:*';
@@ -1016,7 +1017,8 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice, targetDateOb
 
   const callersJid = getCallersGroupJid();
   if (callersJid && sendGroupMentionText && summaryParts.length) {
-    const dashUrl = `https://docs.google.com/spreadsheets/d/${dashId}/view`;
+    const baseUrl = (process.env.RENDER_EXTERNAL_URL || 'https://wa-bot-kuhh.onrender.com').replace(/\/$/, '');
+    const dashUrl = `${baseUrl}/calls`;
     await sendGroupMentionText(
       callersJid,
       `☀️ *Todays Calls Assigned (${todayStr}):*\n${summaryParts.join(', ')}\n\n📋 Open *Todays Calls* & tap *Response* after each call:\n${dashUrl}`,
@@ -1636,6 +1638,150 @@ async function formatDashboardNow() {
   return todaysRows.length;
 }
 
+
+let callsPageCache = { rows: [], fetchedAt: 0 };
+
+function escHtml(s = '') {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+async function renderTodaysCallsHtml({ selectedCaller = '', forceRefresh = false } = {}) {
+  const dashId = getDashboardSheetId();
+  const nowMs = Date.now();
+  if (forceRefresh || nowMs - callsPageCache.fetchedAt > 15000) {
+    const raw = await google.getRows(dashId, 'Todays Calls!A2:H').catch(() => []);
+    callsPageCache = { rows: raw, fetchedAt: nowMs };
+  }
+  const rows = callsPageCache.rows
+    .map((r) => ({
+      caller: (r[0] || '').trim(),
+      sno: (r[1] || '').trim(),
+      name: (r[2] || '').trim(),
+      phone: formatDialablePhone(r[3] || ''),
+      event: (r[4] || '').trim(),
+      role: (r[5] || '').trim(),
+      status: (r[7] || '⏳ Pending').trim(),
+    }))
+    .filter((r) => r.caller && (r.name || r.phone));
+
+  const callerCounts = new Map();
+  for (const r of rows) {
+    callerCounts.set(r.caller, (callerCounts.get(r.caller) || 0) + 1);
+  }
+  const callers = [...callerCounts.keys()];
+  const doneCount = rows.filter((r) => r.status.includes('Done')).length;
+  const pendingCount = rows.length - doneCount;
+  const sheetUrl = `https://docs.google.com/spreadsheets/d/${dashId}/view`;
+  const todayStr = formatISTDate();
+
+  const pillsHtml = [
+    `<button class="pill${!selectedCaller ? ' active' : ''}" data-caller="">All (${rows.length})</button>`,
+    ...callers.map((c) => {
+      const act = selectedCaller.toLowerCase() === c.toLowerCase() ? ' active' : '';
+      return `<button class="pill${act}" data-caller="${escHtml(c)}">${escHtml(c)} (${callerCounts.get(c)})</button>`;
+    }),
+  ].join('');
+
+  const cardsHtml = rows.length
+    ? rows.map((r) => {
+        const isDone = r.status.includes('Done');
+        const formUrl = buildPrefilledFormUrl({ caller: r.caller, name: r.name, phone: r.phone, event: r.event });
+        const hidden = selectedCaller && selectedCaller.toLowerCase() !== r.caller.toLowerCase() ? ' style="display:none"' : '';
+        return `
+      <div class="card${isDone ? ' done' : ''}" data-caller="${escHtml(r.caller)}"${hidden}>
+        <div class="card-top">
+          <div class="meta">
+            <span class="caller-tag">${escHtml(r.caller)} #${escHtml(r.sno)}</span>
+            ${r.event ? `<span class="event-tag">${escHtml(r.event)}</span>` : ''}
+          </div>
+          <span class="status ${isDone ? 'st-done' : 'st-pend'}">${isDone ? '✅ Done' : '⏳ Pending'}</span>
+        </div>
+        <div class="name">${escHtml(r.name || '(Pending Name)')}</div>
+        ${r.role ? `<div class="role">${escHtml(r.role)}</div>` : ''}
+        <div class="actions">
+          <a class="btn btn-call" href="tel:${escHtml(r.phone)}">📞 ${escHtml(r.phone)}</a>
+          <a class="btn btn-resp" href="${escHtml(formUrl)}" target="_blank" rel="noopener">📝 Response</a>
+        </div>
+      </div>`;
+      }).join('')
+    : '<div class="empty">No calls assigned for today yet.</div>';
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <title>Today's Calls — VSC × Climate Within</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f3f6f4; color: #1f2937; }
+    header { background: #0f5132; color: #fff; padding: 14px 16px; position: sticky; top: 0; z-index: 10; box-shadow: 0 2px 6px rgba(0,0,0,.12); }
+    .hdr-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+    h1 { margin: 0; font-size: 17px; font-weight: 700; }
+    .sub { font-size: 12px; opacity: .9; margin-top: 3px; }
+    .ref-btn { background: rgba(255,255,255,.18); color: #fff; text-decoration: none; padding: 6px 11px; border-radius: 6px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+    .pills { display: flex; gap: 7px; overflow-x: auto; padding: 10px 14px; background: #fff; border-bottom: 1px solid #dce6e0; -webkit-overflow-scrolling: touch; }
+    .pill { border: 1px solid #cbd5e1; background: #fff; color: #334155; padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+    .pill.active { background: #0f5132; color: #fff; border-color: #0f5132; }
+    main { max-width: 680px; margin: 0 auto; padding: 12px 14px 28px; }
+    .card { background: #fff; border: 1px solid #dce6e0; border-radius: 10px; padding: 12px 14px; margin-bottom: 11px; box-shadow: 0 1px 2px rgba(0,0,0,.04); }
+    .card.done { opacity: .78; background: #f8fdf9; }
+    .card-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+    .meta { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .caller-tag { font-size: 11px; font-weight: 700; background: #e8f4ee; color: #0f5132; padding: 2px 8px; border-radius: 4px; }
+    .event-tag { font-size: 11px; font-weight: 600; background: #eff6ff; color: #1d4ed8; padding: 2px 8px; border-radius: 4px; }
+    .status { font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 999px; white-space: nowrap; }
+    .st-pend { background: #fef3c7; color: #92400e; }
+    .st-done { background: #dcfce7; color: #166534; }
+    .name { font-size: 16px; font-weight: 700; color: #111827; margin-bottom: 2px; }
+    .role { font-size: 12px; color: #64748b; margin-bottom: 8px; }
+    .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 9px; }
+    .btn { display: inline-flex; justify-content: center; align-items: center; padding: 10px 12px; border-radius: 8px; font-size: 14px; font-weight: 700; text-decoration: none; text-align: center; }
+    .btn-call { background: #eef6f1; color: #0f5132; border: 1px solid #b7d7c5; }
+    .btn-resp { background: #1a73e8; color: #fff; }
+    .empty { text-align: center; padding: 36px 16px; color: #64748b; font-size: 14px; }
+    footer { text-align: center; padding: 12px 16px 26px; font-size: 12px; color: #64748b; }
+    footer a { color: #0f5132; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="hdr-row">
+      <div>
+        <h1>Today's Calls (${escHtml(todayStr)})</h1>
+        <div class="sub">${doneCount} Done • ${pendingCount} Pending • 1-Tap Call &amp; Response</div>
+      </div>
+      <a class="ref-btn" href="/calls?refresh=1${selectedCaller ? `&caller=${encodeURIComponent(selectedCaller)}` : ''}">↻ Refresh</a>
+    </div>
+  </header>
+  <div class="pills">${pillsHtml}</div>
+  <main>${cardsHtml}</main>
+  <footer>
+    <a href="${escHtml(sheetUrl)}" target="_blank" rel="noopener">Open Full Dashboard Sheet (Leaderboard &amp; Log)</a>
+  </footer>
+  <script>
+    document.querySelectorAll('.pill').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const c = btn.dataset.caller;
+        document.querySelectorAll('.pill').forEach((b) => b.classList.toggle('active', b === btn));
+        document.querySelectorAll('.card').forEach((card) => {
+          card.style.display = (!c || card.dataset.caller.toLowerCase() === c.toLowerCase()) ? '' : 'none';
+        });
+        const url = new URL(location.href);
+        if (c) url.searchParams.set('caller', c); else url.searchParams.delete('caller');
+        url.searchParams.delete('refresh');
+        history.replaceState(null, '', url.toString());
+      });
+    });
+  </script>
+</body>
+</html>`;
+}
+
 module.exports = {
   getOutreachControlJid,
   getCallersGroupJid,
@@ -1652,6 +1798,7 @@ module.exports = {
   swapCallerCalls,
   setCallerPriorityEvents,
   formatDashboardNow,
+  renderTodaysCallsHtml,
   buildUnavailableProposal,
   executeReassignment,
   syncFormResponsesAndReport,

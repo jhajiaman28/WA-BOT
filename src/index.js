@@ -30,6 +30,20 @@ app.get('/health', (_req, res) => {
   });
 });
 
+app.get('/calls', async (req, res) => {
+  try {
+    const html = await outreachMaster.renderTodaysCallsHtml({
+      selectedCaller: String(req.query.caller || '').trim(),
+      forceRefresh: req.query.refresh === '1',
+    });
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(html);
+  } catch (err) {
+    res.status(500).send(`<h3>Could not load Today's Calls</h3><pre>${err.message}</pre>`);
+  }
+});
+
 app.get('/qr', (_req, res) => {
   const { isConnected, latestQRDataUrl } = wa.getStatus();
   if (isConnected) return res.send('<h2>WhatsApp is connected!</h2>');
@@ -168,7 +182,7 @@ function setupCrons() {
   cron.schedule('30 9 * * *', async () => {
     if (isPaused('gita_reminders')) return;
     const gitaBinding = state.bindings.find((b) => b.bindKey === 'gita_attendance');
-    if (gitaBinding?.targetSheetId) await reminders.runDailyReminderCheck({ sendControlMsg: wa.sendControlMsg, binding: gitaBinding });
+    if (gitaBinding?.targetSheetId) await reminders.runDailyReminderCheck({ sendControlMsg: (m) => telegram.isTelegramConfigured() ? telegram.sendTopicAlert('gita', m) : wa.sendControlMsg(m), binding: gitaBinding });
   }, { timezone: TZ });
 
   cron.schedule('0 18 * * *', async () => {
@@ -186,37 +200,6 @@ function setupCrons() {
   cron.schedule('0 3 * * *', async () => {
     await gita.pruneOldLogs();
     await db.pruneOldSentMessages();
-    await db.pruneOldQuizPosters();
-    await db.pruneOldQuizPolls();
-  }, { timezone: TZ });
-
-
-  // 8:00 AM IST Daily Quiz Morning Dispatch (Mon-Sat)
-  cron.schedule('0 8 * * 1-6', async () => {
-    if (isPaused('quiz') || quiz.isEventPaused?.()) return;
-    const today = formatISTDate();
-    if (state.settings.LAST_SENT_quiz_morning === today) return;
-    const res = await quiz.dispatchMorningQuiz({ db, wa, targetDate: today, isTest: false });
-    if (res.ok) {
-      await saveSetting('LAST_SENT_quiz_morning', today);
-      await telegram.sendTopicAlert('poll', `☀️ <b>Morning Quiz Dispatched</b> (Day ${res.dayX} | <code>${res.postId}</code>)\nGroups: ${res.sentGroups.join(', ')}\nPoster: ${res.hasPoster ? '✅ Attached' : '⚠️ Text-only'}`);
-    } else {
-      await telegram.sendTopicAlert('poll', `⚠️ <b>8:00 AM Morning Quiz Skipped:</b> ${res.reason}`);
-    }
-  }, { timezone: TZ });
-
-  // 8:00 PM IST Daily Quiz Evening Answer & Result (Mon-Sat)
-  cron.schedule('0 20 * * 1-6', async () => {
-    if (isPaused('quiz') || quiz.isEventPaused?.()) return;
-    const today = formatISTDate();
-    if (state.settings.LAST_SENT_quiz_evening === today) return;
-    const res = await quiz.dispatchEveningQuiz({ db, wa, targetDate: today, isTest: false });
-    if (res.ok) {
-      await saveSetting('LAST_SENT_quiz_evening', today);
-      await telegram.sendTopicAlert('poll', `🌙 <b>Evening Answer & Result Dispatched</b> (Day ${res.dayX} | <code>${res.postId}</code>)\nUnique Voters: <b>${res.stats.uniqueVoters}</b> | Correct: <b>${res.stats.correctCount}</b> (${res.stats.correctPct}%)`);
-    } else {
-      await telegram.sendTopicAlert('poll', `⚠️ <b>8:00 PM Evening Quiz Skipped:</b> ${res.reason}`);
-    }
   }, { timezone: TZ });
 
   cron.schedule('0 0 * * 0', async () => {
