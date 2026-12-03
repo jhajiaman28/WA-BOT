@@ -88,6 +88,27 @@ async function sendGroupMentionText(groupJid, text, mentions = []) {
   return sent;
 }
 
+
+async function sendGroupImage(groupJid, buffer, caption = '') {
+  if (!sock || !groupJid || !isConnected || !buffer) return null;
+  const sent = await sock.sendMessage(groupJid, { image: buffer, caption });
+  if (sent?.key?.id) {
+    trackSentMsgId(sent.key.id);
+    await db.saveSentMessage(sent.key, sent.message);
+  }
+  return sent;
+}
+
+async function sendGroupDocument(groupJid, buffer, fileName, mimetype = 'application/pdf', caption = '') {
+  if (!sock || !groupJid || !isConnected || !buffer) return null;
+  const sent = await sock.sendMessage(groupJid, { document: buffer, fileName, mimetype, caption });
+  if (sent?.key?.id) {
+    trackSentMsgId(sent.key.id);
+    await db.saveSentMessage(sent.key, sent.message);
+  }
+  return sent;
+}
+
 async function sendGroupText(groupJid, text) {
   if (!sock || !groupJid || !isConnected) return null;
   const sent = await sock.sendMessage(groupJid, { text });
@@ -526,6 +547,31 @@ async function startWhatsApp({ manual = false } = {}) {
             continue;
           }
 
+
+          const quizPoll = await db.getQuizActivePoll(pollId);
+          if (quizPoll && quizPoll.secret) {
+            try {
+              const { decrypted, voterJid } = tryDecryptVote(pu, msg, quizPoll);
+              const selectedHashes = (decrypted?.selectedOptions || []).map((b) => Buffer.from(b).toString('hex'));
+              const selectedNames = quizPoll.options.filter((opt) =>
+                selectedHashes.includes(crypto.createHash('sha256').update(opt).digest('hex'))
+              );
+              const resolvedPhone = voterJid.includes('@lid')
+                ? (db.getPhoneForLid(voterJid) || msg.key.participantAlt || '')
+                : voterJid;
+              await quiz.handleQuizVote({
+                poll: quizPoll,
+                voterJid,
+                resolvedPhone,
+                pushName: msg.pushName || db.getNameForLid(voterJid) || '',
+                selectedOptions: selectedNames.length ? selectedNames : ['__UNVOTE__'],
+              });
+            } catch (e) {
+              console.warn('[Quiz Vote Decrypt Skip]', e.message);
+            }
+            continue;
+          }
+
           const poll = state.activePolls.get(pollId);
           if (poll && poll.secret) {
             const { decrypted, voterJid } = tryDecryptVote(pu, msg, poll);
@@ -737,6 +783,8 @@ module.exports = {
   startWhatsApp,
   stopWhatsApp,
   sendGroupText,
+  sendGroupImage,
+  sendGroupDocument,
   sendGroupMentionText,
   sendControlMsg,
   editControlMsg,

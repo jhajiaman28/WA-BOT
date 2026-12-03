@@ -259,7 +259,10 @@ const QUIZ_HELP = `📚 <b>Poll Preparation Menu</b>
 /q_save — Validate &amp; queue post <i>(e.g. /q_save P-01)</i>
 /q_promote — Move Spare to schedule <i>(e.g. /q_promote P-01)</i>
 /q_swap — Emergency swap <i>(e.g. /q_swap P-01)</i>
-/q_pdf — Generate weekly result PDF
+/q_morning — Send 8 AM Quiz <i>(add test for sandbox)</i>
+/q_evening — Send 8 PM Answer &amp; Result <i>(add test for sandbox)</i>
+/q_pdf — Preview/send Weekly Leaderboard PDF <i>(add send to broadcast)</i>
+<i>Send photo with caption</i> <code>/q_poster P-41 morning|evening</code> <i>to upload posters</i>
 /q_sync — Reload Poll Master Sheet
 /q_backup — Snapshot queue in Sheet`;
 
@@ -750,6 +753,59 @@ async function handleCommand(chatId, rawText, threadId = null) {
     return handleOutreachSubcommand(chatId, [sub, ...args], threadId);
   }
 
+
+  if (cmd === '/q_morning' || cmd === '/q_evening') {
+    const isTest = args[0]?.toLowerCase() === 'test';
+    const targetDate = (isTest ? args[1] : args[0]) || formatISTDate();
+    const isMorning = cmd === '/q_morning';
+    const run = async () => {
+      const prog = await reply(`Dispatching ${isMorning ? 'Morning Quiz' : 'Evening Answer & Result'} (${esc(targetDate)})...`);
+      const fn = isMorning ? quiz.dispatchMorningQuiz : quiz.dispatchEveningQuiz;
+      const res = await fn({
+        db,
+        wa: waBridge,
+        targetDate,
+        isTest,
+        sandboxJid: state.settings.CONTROL_GROUP_JID,
+      });
+      const msg = res.ok
+        ? `✅ Sent ${isMorning ? 'Morning Quiz' : 'Evening Result'} (Day <b>${esc(res.dayX)}</b> | <code>${esc(res.postId)}</code>) to <b>${esc(res.sentGroups.join(', '))}</b>.`
+        : `⚠️ ${esc(res.reason)}`;
+      return prog?.result?.message_id ? editText(chatId, prog.result.message_id, msg) : reply(msg);
+    };
+    if (isTest) return run();
+    return registerConfirm(chatId, `Confirm sending <b>LIVE ${isMorning ? 'Morning Quiz' : 'Evening Answer & Result'}</b> (${esc(targetDate)}) to <b>VSC + Climate Within</b>?`, run, threadId);
+  }
+
+  if (cmd === '/q_pdf') {
+    const sendLive = args.some((a) => a.toLowerCase() === 'send');
+    const isTest = args.some((a) => a.toLowerCase() === 'test');
+    const dayArg = args.find((a) => /^\d+(,\d+)*$/.test(a));
+    const dayList = dayArg ? dayArg.split(',') : null;
+    const prog = await reply('Generating Weekly Leaderboard PDF...');
+    const pkg = await quiz.generateWeeklyReportPackage({ dayList });
+    if (prog?.result?.message_id) {
+      await editText(chatId, prog.result.message_id, `Prepared <b>${esc(pkg.filename)}</b> (${pkg.ranked.length} participants, ${pkg.pollsCount} polls).`);
+    }
+    await sendDocument(chatId, pkg.filename, pkg.buffer, pkg.summaryText.slice(0, 950), threadId);
+    if (isTest) {
+      await quiz.broadcastWeeklyReport({ wa: waBridge, pkg, isTest: true, sandboxJid: state.settings.CONTROL_GROUP_JID });
+      return reply('✅ Sent Weekly Leaderboard PDF + Summary to <b>WA Test Sandbox</b>.');
+    }
+    if (sendLive) {
+      return registerConfirm(
+        chatId,
+        `Confirm broadcasting <b>${esc(pkg.filename)}</b> + summary to <b>VSC + Climate Within</b>?`,
+        async () => {
+          const sent = await quiz.broadcastWeeklyReport({ wa: waBridge, pkg, isTest: false });
+          await reply(`✅ Broadcast Weekly Leaderboard PDF to <b>${esc(sent.join(', '))}</b>.`);
+        },
+        threadId
+      );
+    }
+    return;
+  }
+
   if (cmd.startsWith('/q_')) {
     const qAliasMap = {
       status: '#status',
@@ -908,6 +964,31 @@ async function pollLoop() {
           lastUpdateId = Math.max(lastUpdateId, u.update_id);
           if (u.callback_query) {
             await handleCallback(u.callback_query).catch((e) => console.error('[TG CB]', e.message));
+          } else if (u.message?.photo && u.message?.caption && /^\/q_poster\b/i.test(u.message.caption.trim())) {
+            const fromId = u.message.from?.id;
+            const chatId = u.message.chat?.id;
+            const threadId = u.message.message_thread_id || null;
+            if (!isAdmin(fromId)) continue;
+            const parts = u.message.caption.trim().split(/\s+/);
+            const postId = (parts[1] || '').toUpperCase();
+            const slot = (parts[2] || '').toLowerCase();
+            if (!postId || !['morning', 'evening'].includes(slot)) {
+              await sendText(chatId, 'Usage: send a photo with caption <code>/q_poster P-41 morning</code> or <code>/q_poster P-41 evening</code>', null, threadId);
+              continue;
+            }
+            const bestPhoto = u.message.photo[u.message.photo.length - 1];
+            const fileMeta = await tgApi('getFile', { file_id: bestPhoto.file_id });
+            const filePath = fileMeta?.result?.file_path;
+            if (!filePath) {
+              await sendText(chatId, '⚠️ Could not download photo from Telegram.', null, threadId);
+              continue;
+            }
+            const imgRes = await fetch(`https://api.telegram.org/file/bot${TELEGRAM_BOT_TOKEN}/${filePath}`);
+            const buf = Buffer.from(await imgRes.arrayBuffer());
+            await db.saveQuizPoster(postId, slot, buf, 'image/jpeg');
+            const col = slot === 'morning' ? 'Morning_Poster_Ref' : 'Evening_Poster_Ref';
+            await quiz.sheets.upsertRowObj('Post_Pipeline', 'Post_ID', postId, { [col]: `supabase:${postId}:${slot}` }).catch(() => {});
+            await sendText(chatId, `✅ Saved <b>${slot}</b> poster for <code>${esc(postId)}</code> in Supabase (auto-purges 48h after dispatch).`, null, threadId);
           } else if (u.message?.text) {
             const fromId = u.message.from?.id;
             const chatId = u.message.chat?.id;

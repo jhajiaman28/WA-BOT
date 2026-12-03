@@ -13,8 +13,27 @@ const TABS = [
   'Settings',
 ];
 
+const AUDIENCE_GROUPS = [
+  { key: 'VSC', name: 'Vivekananda Study Circle', jid: '120363410303663627@g.us' },
+  { key: 'CW', name: 'Climate Within', jid: '120363405207081489@g.us' },
+];
+
+const PIPELINE_GROUPS = {
+  POST_SELECTION: '120363432194504324@g.us',
+  QUESTION_REVIEW: '120363412882841720@g.us',
+  FINAL_REVIEW: '120363411100639597@g.us',
+  SPARE_POST: '120363431002036073@g.us',
+  NAME_GROUPS: {
+    Archana: '120363413456135557@g.us',
+    Amit: '120363414619041193@g.us',
+    Diksha: '120363433060114095@g.us',
+    Himanshu: '120363416109800703@g.us',
+    Saksham: '120363432447721638@g.us',
+  },
+};
+
 const DEFAULT_SETTINGS = {
-  POLL_CONTROL_JID: process.env.POLL_CONTROL_JID || 'SIM_POLL_CONTROL@g.us',
+  POLL_CONTROL_JID: process.env.POLL_CONTROL_JID || '120363430504586049@g.us',
   EMERGENCY_STOP: 'FALSE',
   EVENT_PAUSED: 'FALSE',
   AUTO_FALLBACK: 'FALSE',
@@ -36,8 +55,9 @@ const CREDENTIALS_PATH = process.env.GOOGLE_APPLICATION_CREDENTIALS || path.join
 module.exports = {
   MASTER_SHEET_ID,
   TABS,
+  AUDIENCE_GROUPS,
+  PIPELINE_GROUPS,
   DEFAULT_SETTINGS,
   LOCAL_MIRROR_PATH,
   CREDENTIALS_PATH,
 };
-
