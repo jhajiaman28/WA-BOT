@@ -1624,9 +1624,7 @@ async function swapCallerCalls({ callerQuery, selector = 'all', targetCallerQuer
     await google.rewriteTab(dashId, 'Todays Calls', TODAY_HEADERS, todayRows, 'USER_ENTERED');
     await google.formatTodaysCallsTab(dashId, todayRows).catch((e) => console.warn('[Format Todays Calls]', e.message));
     await google.rewriteTab(masterId, 'Master_Outreach', MASTER_HEADERS, masterRows);
-    if (sendNotice) await sendNotice(`Swapped ${swappedLabels.length} call(s) for ${caller.name}:
-• ${swappedLabels.join('
-• ')}`);
+    if (sendNotice) await sendNotice(`Swapped ${swappedLabels.length} call(s) for ${caller.name}:\n• ${swappedLabels.join('\n• ')}`);
     return swappedLabels.length;
   });
 }
