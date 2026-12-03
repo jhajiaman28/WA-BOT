@@ -1,5 +1,5 @@
 const { normalizePhone } = require('./config');
-const { state } = require('./state');
+const { state , setPendingPrompt } = require('./state');
 
 function resolveMemberLabel(jid, groupKey) {
   const clean = normalizePhone(jid);
@@ -28,9 +28,7 @@ async function startGroupDMFlow({ sock, chatJid, query, sendControlMsg }) {
   if (matches.length > 1) {
     const list = matches.slice(0, 15).map((g, i) => `${i + 1}. *${g.subject}* (${g.participants?.length || 0} members)`).join('\n');
     const m = await sendControlMsg(`*Multiple groups matched:*\n${list}\n\nQuote-reply with the number (e.g. *1*) to load its members, or *Cancel*.`);
-    if (m?.key?.id) {
-      state.pendingPrompts.set(m.key.id, { type: 'DM_PICK_GROUP', sock, groups: matches.slice(0, 15) });
-    }
+    setPendingPrompt(m, { type: 'DM_PICK_GROUP', sock, groups: matches.slice(0, 15) });
     return;
   }
   return showGroupMembersForDM({ sock, group: matches[0], sendControlMsg });
@@ -57,14 +55,12 @@ async function showGroupMembersForDM({ sock, group, sendControlMsg }) {
   const promptMsg = await sendControlMsg(
     `✉️ *Ready to DM ${group.subject} (${members.length} members)*\nQuote-reply to THIS message with:\n• Optional first line: \`Skip 2, 5, 11\` or \`Only 1, 3\`\n• Followed by your exact message text\n• Or reply *Cancel*`
   );
-  if (promptMsg?.key?.id) {
-    state.pendingPrompts.set(promptMsg.key.id, {
+  setPendingPrompt(promptMsg, {
       type: 'DM_GROUP_SEND',
       groupName: group.subject,
       members,
       groupKey,
     });
-  }
 }
 
 async function executeGroupDM({ prompt, replyText, sendControlMsg, sendDM, editControlMsg }) {

@@ -1,7 +1,7 @@
 const db = require('./db');
 const { formatISTDate, formatISTTimestamp, normalizePhone, MASTER_SHEET_ID } = require('./config');
 const google = require('./google');
-const { state } = require('./state');
+const { state , setPendingPrompt } = require('./state');
 
 const DEFAULT_UNIFIED_TRACKER_ID = '1TNLvLOOMmxMr8UiE06SJ55s8ZG-4Wayy07-fzrUR6sg';
 const CUR_HEADERS = ['Group_Name', 'Name', 'Phone_or_ID', 'Entry_Type', 'Joined_Date', 'Joined_Time'];
@@ -118,9 +118,7 @@ async function askGroupConfirmation({ sock, group, customSheetUrl, sendControlMs
   const m = await sendControlMsg(
     `📌 *Confirm Group to Track:*\n• Name: *${group.subject}*\n• JID: \`${group.id}\`\n• Members: *${count}*\n\nQuote-reply *Yes* to add it to the unified tracker sheet, or reply with the exact *Group Name* / *Group JID* to pick another, or *Cancel*.`
   );
-  if (m?.key?.id) {
-    state.pendingPrompts.set(m.key.id, { type: 'TRACK_CONFIRM_GROUP', sock, group, customSheetUrl });
-  }
+  setPendingPrompt(m, { type: 'TRACK_CONFIRM_GROUP', sock, group, customSheetUrl });
 }
 
 async function startTrackingGroup({ sock, query, customSheetUrl, sendControlMsg }) {
@@ -143,9 +141,7 @@ async function startTrackingGroup({ sock, query, customSheetUrl, sendControlMsg 
 
   const list = matches.slice(0, 15).map((g, i) => `${i + 1}. *${g.subject}* (${g.participants?.length || 0} members)`).join('\n');
   const m = await sendControlMsg(`*Multiple groups matched:*\n${list}\n\nQuote-reply with the number (e.g. *1*) to confirm, or *Cancel*.`);
-  if (m?.key?.id) {
-    state.pendingPrompts.set(m.key.id, { type: 'TRACK_PICK_GROUP', sock, groups: matches.slice(0, 15), customSheetUrl });
-  }
+  setPendingPrompt(m, { type: 'TRACK_PICK_GROUP', sock, groups: matches.slice(0, 15), customSheetUrl });
 }
 
 async function resolveAndConfirmOther({ sock, replyText, customSheetUrl, sendControlMsg }) {

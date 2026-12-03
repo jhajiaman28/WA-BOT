@@ -1,6 +1,6 @@
 const { MASTER_SHEET_ID, formatISTDate, formatISTTimestamp, normalizePhone } = require('./config');
 const google = require('./google');
-const { state, loadMasterState, saveSetting, registerMember, isFullAuthority, isAuthorized } = require('./state');
+const { state, loadMasterState, saveSetting, registerMember, isFullAuthority, isAuthorized , deletePendingPrompt } = require('./state');
 const gita = require('./categories/gitaAttendance');
 const reminders = require('./reminders');
 const groupBroadcast = require('./groupBroadcast');
@@ -80,7 +80,7 @@ async function handleQuoteReply({ quotedId, replyText, sendControlMsg, enqueuePo
 
   if (prompt.type === 'RESOLVE_VOTER') {
     if (/^skip$/i.test(txt)) {
-      state.pendingPrompts.delete(quotedId);
+      deletePendingPrompt(quotedId);
       await sendControlMsg('⏭️ Vote skipped.');
       return true;
     }
@@ -103,7 +103,7 @@ async function handleQuoteReply({ quotedId, replyText, sendControlMsg, enqueuePo
       await registerMember(isLid ? '' : prompt.voterJid, isLid ? prompt.voterJid : '', name, prompt.groupKey);
     }
     await gita.markMemberVote({ poll: prompt.poll, officialName: name, symbol: prompt.symbol, sendControlMsg });
-    state.pendingPrompts.delete(quotedId);
+    deletePendingPrompt(quotedId);
     await sendControlMsg(`✅ Marked *${name}* (${prompt.symbol}) for ${prompt.poll.targetDate}.`);
     return true;
   }
@@ -116,13 +116,13 @@ async function handleQuoteReply({ quotedId, replyText, sendControlMsg, enqueuePo
       `Dup Vote ${colLetter}${prompt.rowNum}`,
       sendControlMsg
     );
-    state.pendingPrompts.delete(quotedId);
+    deletePendingPrompt(quotedId);
     await sendControlMsg(`✅ Updated Column *${colLetter}* (${prompt.symbol}).`);
     return true;
   }
 
   if (prompt.type === 'CONFIRM_SESSION') {
-    state.pendingPrompts.delete(quotedId);
+    deletePendingPrompt(quotedId);
     if (/^(cancel|skip|no)$/i.test(txt)) {
       state.dailySentFlags.add(`${prompt.bindKey}:${prompt.targetDate}`);
       await sendControlMsg(`⏹️ Cancelled tonight's 10:00 PM poll for *${prompt.targetDate}*.`);
@@ -136,7 +136,7 @@ async function handleQuoteReply({ quotedId, replyText, sendControlMsg, enqueuePo
   }
 
   if (prompt.type === 'CONFIRM_DUPLICATE_POLL') {
-    state.pendingPrompts.delete(quotedId);
+    deletePendingPrompt(quotedId);
     if (/^yes$/i.test(txt)) {
       const fourth = await generateTauntOption(prompt.sessionOverride || 'Today');
       enqueuePoll(() => gita.dispatchGitaPoll({ ...prompt, fourthOptionOverride: fourth, force: true }));
@@ -148,7 +148,7 @@ async function handleQuoteReply({ quotedId, replyText, sendControlMsg, enqueuePo
   }
 
   if (prompt.type === 'CONFIRM_JOIN') {
-    state.pendingPrompts.delete(quotedId);
+    deletePendingPrompt(quotedId);
     if (/^skip$/i.test(txt)) return true;
     await gita.addNewMemberAlphabetical({
       sheetId: prompt.binding.targetSheetId,
@@ -163,7 +163,7 @@ async function handleQuoteReply({ quotedId, replyText, sendControlMsg, enqueuePo
   }
 
   if (prompt.type === 'TRACK_PICK_GROUP') {
-    state.pendingPrompts.delete(quotedId);
+    deletePendingPrompt(quotedId);
     if (/^cancel$/i.test(txt)) { await sendControlMsg('⏹️ Cancelled.'); return true; }
     const g = prompt.groups[parseInt(txt, 10) - 1];
     if (!g) { await sendControlMsg('⚠️ Invalid selection.'); return true; }
@@ -172,7 +172,7 @@ async function handleQuoteReply({ quotedId, replyText, sendControlMsg, enqueuePo
   }
 
   if (prompt.type === 'TRACK_CONFIRM_GROUP') {
-    state.pendingPrompts.delete(quotedId);
+    deletePendingPrompt(quotedId);
     if (/^cancel$/i.test(txt)) { await sendControlMsg('⏹️ Cancelled.'); return true; }
     if (/^yes$/i.test(txt)) {
       await memberTracker.setupGroupTrackerSheet({ sock: prompt.sock, group: prompt.group, customSheetUrl: prompt.customSheetUrl, sendControlMsg, editControlMsg, deleteControlMsg });
@@ -183,7 +183,7 @@ async function handleQuoteReply({ quotedId, replyText, sendControlMsg, enqueuePo
   }
 
   if (prompt.type === 'DM_PICK_GROUP') {
-    state.pendingPrompts.delete(quotedId);
+    deletePendingPrompt(quotedId);
     if (/^cancel$/i.test(txt)) { await sendControlMsg('⏹️ Cancelled.'); return true; }
     const g = prompt.groups[parseInt(txt, 10) - 1];
     if (!g) { await sendControlMsg('⚠️ Invalid selection.'); return true; }
@@ -192,19 +192,19 @@ async function handleQuoteReply({ quotedId, replyText, sendControlMsg, enqueuePo
   }
 
   if (prompt.type === 'DM_GROUP_SEND') {
-    state.pendingPrompts.delete(quotedId);
+    deletePendingPrompt(quotedId);
     await groupBroadcast.executeGroupDM({ prompt, replyText, sendControlMsg, sendDM, editControlMsg });
     return true;
   }
 
   if (prompt.type === 'CONFIRM_REMINDERS') {
-    state.pendingPrompts.delete(quotedId);
+    deletePendingPrompt(quotedId);
     await reminders.processReminderReply({ prompt, replyText: txt, sendControlMsg, sendDM, editControlMsg });
     return true;
   }
 
   if (prompt.type === 'CONFIRM_EXIT') {
-    state.pendingPrompts.delete(quotedId);
+    deletePendingPrompt(quotedId);
     const updated = /^yes$/i.test(txt) ? 'CONFIRMED' : 'SKIPPED';
     await google.appendRow(MASTER_SHEET_ID, 'Exit_Log', [
       formatISTTimestamp(),
@@ -541,5 +541,5 @@ async function processIncomingMessage({ sock, chatJid, senderJid, text, quotedId
 
 }
 
-module.exports = { processIncomingMessage };
+module.exports = { processIncomingMessage, handleQuoteReply };
 

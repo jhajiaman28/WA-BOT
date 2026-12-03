@@ -1,6 +1,6 @@
 const { MASTER_SHEET_ID, formatISTDate, formatISTTimestamp } = require('./config');
 const google = require('./google');
-const { state, registerMember } = require('./state');
+const { state, registerMember , setPendingPrompt } = require('./state');
 const { adaptRepeatReminder } = require('./ai');
 
 const ESCALATION_DAYS = [3, 5, 7, 10, 14];
@@ -123,14 +123,12 @@ async function runDailyReminderCheck({ sendControlMsg, binding }) {
     `🔔 *9:30 AM Inactive Reminder Check (${today})*\n${lines.join('\n')}${previewNote}\n\nQuote-reply: *Yes*, *Skip 2*, *Only 1,3*, *Include 4*, *DND 4*, *5 = 98XXXXXXXX*, *3 | strict*, or *No*`
   );
 
-  if (msg?.key?.id) {
-    state.pendingPrompts.set(msg.key.id, {
+  setPendingPrompt(msg, {
       type: 'CONFIRM_REMINDERS',
       binding,
       candidates,
       today,
     });
-  }
 }
 
 async function processReminderReply({ prompt, replyText, sendControlMsg, sendDM, editControlMsg }) {
@@ -234,7 +232,8 @@ async function processReminderReply({ prompt, replyText, sendControlMsg, sendDM,
   }
 
   const doneText = `✅ Finished sending *${sentCount}/${queue.length}* reminder DM(s).`;
-  const edited = progressMsg?.key ? await editControlMsg(progressMsg.key, doneText) : false;
+  const editTarget = progressMsg?.key || (progressMsg?.result?.message_id ? progressMsg : null);
+  const edited = (editTarget && editControlMsg) ? await editControlMsg(editTarget, doneText) : false;
   if (!edited) await sendControlMsg(doneText);
 }
 

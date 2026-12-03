@@ -1,7 +1,7 @@
 const { TELEGRAM_BOT_TOKEN, TELEGRAM_ADMIN_IDS, RENDER_EXTERNAL_URL, formatISTDate } = require('./config');
 const db = require('./db');
 const google = require('./google');
-const { state, loadMasterState, saveSetting } = require('./state');
+const { state, loadMasterState, saveSetting, setPendingPrompt, deletePendingPrompt } = require('./state');
 const gita = require('./categories/gitaAttendance');
 const dailyPosts = require('./categories/dailyPosts');
 const reminders = require('./reminders');
@@ -9,6 +9,7 @@ const outreachMaster = require('./outreachMaster');
 const memberTracker = require('./memberTracker');
 const quiz = require('./quiz');
 const { generateTauntOption } = require('./ai');
+const { handleQuoteReply } = require('./commands');
 
 let polling = false;
 let lastUpdateId = 0;
@@ -127,28 +128,41 @@ Session in sheet: <b>${esc(session || '(Blank in sheet)')}</b>
 ↩️ <b>Reply to this message</b> with a new session name to override, <code>OK</code> to confirm, or <code>Cancel</code> to skip tonight's poll.
 <i>(Or use <code>/session New Name</code> anytime before 10:00 PM.)</i>`
   );
-  if (sent?.result?.message_id) {
-    state.pendingPrompts.set(`tg:${sent.result.message_id}`, {
-      type: 'CONFIRM_SESSION',
-      bindKey: binding.bindKey,
-      targetDate: today,
-      sessionName: session,
-      targetSheetId: binding.targetSheetId,
-      targetTab: binding.targetTab,
-      rowNum,
-    });
-  }
+  setPendingPrompt(sent, {
+    type: 'CONFIRM_SESSION',
+    bindKey: binding.bindKey,
+    targetDate: today,
+    sessionName: session,
+    targetSheetId: binding.targetSheetId,
+    targetTab: binding.targetTab,
+    rowNum,
+  });
 }
 
-async function handleTelegramQuoteReply(chatId, replyToMsgId, rawText, threadId = null) {
+async function handleTelegramQuoteReply(chatId, replyToMsgId, rawText, threadId = null, quotedText = '') {
   const key = `tg:${replyToMsgId}`;
-  const prompt = state.pendingPrompts.get(key);
-  if (!prompt) return false;
+  let prompt = state.pendingPrompts.get(key);
   const txt = rawText.trim();
   const reply = (html) => sendText(chatId, html, null, threadId);
 
+  // Fallback for pre-restart "New Member Joined" messages so quote-reply still works
+  if (!prompt && quotedText && /New Member Joined/i.test(quotedText)) {
+    const jidMatch = quotedText.match(/\(`?([^`\)\s]+@(?:lid|s\.whatsapp\.net))`?\)/i);
+    if (jidMatch) {
+      const p = jidMatch[1];
+      const binding = state.bindings.find((b) => b.bindKey === 'gita_attendance' || (b.groupName && quotedText.includes(b.groupName)));
+      if (binding) {
+        const isLid = p.endsWith('@lid');
+        prompt = { type: 'CONFIRM_JOIN', binding, phoneJid: isLid ? '' : p, lid: isLid ? p : '' };
+        state.pendingPrompts.set(key, prompt);
+      }
+    }
+  }
+
+  if (!prompt) return false;
+
   if (prompt.type === 'CONFIRM_SESSION') {
-    state.pendingPrompts.delete(key);
+    deletePendingPrompt(key);
     if (/^cancel$/i.test(txt)) {
       state.dailySentFlags.add(`${prompt.bindKey}:${prompt.targetDate}`);
       await reply(`⏭️ Cancelled tonight's Gita poll (${esc(prompt.targetDate)}).`);
@@ -165,7 +179,43 @@ async function handleTelegramQuoteReply(chatId, replyToMsgId, rawText, threadId 
     await reply(`✅ Updated tonight's session (${esc(prompt.targetDate)}) to: <b>${esc(txt)}</b>`);
     return true;
   }
-  return false;
+
+  if (prompt.type === 'CONFIRM_REMINDERS') {
+    deletePendingPrompt(key);
+    if (!waBridge?.sendDM) {
+      await reply('WhatsApp bridge is not ready yet. Try again in a moment.');
+      return true;
+    }
+    await reminders.processReminderReply({
+      prompt,
+      replyText: txt,
+      sendControlMsg: (m) => reply(esc(m)),
+      sendDM: waBridge.sendDM,
+      editControlMsg: async (msgObj, m) => {
+        const mid = msgObj?.result?.message_id;
+        if (!mid) return false;
+        const r = await editText(chatId, mid, esc(m)).catch(() => null);
+        return Boolean(r?.ok);
+      },
+    });
+    return true;
+  }
+
+  // Delegate all other prompt types (CONFIRM_JOIN, CONFIRM_EXIT, RESOLVE_VOTER, RESOLVE_DUPLICATE_COL, TRACK_*, DM_*)
+  return handleQuoteReply({
+    quotedId: key,
+    replyText: txt,
+    sendControlMsg: (m) => reply(waToTgHtml(m)),
+    enqueuePoll: waBridge?.enqueuePoll || ((fn) => fn()),
+    sendDM: waBridge?.sendDM,
+    editControlMsg: async (msgObj, m) => {
+      const mid = msgObj?.result?.message_id;
+      if (!mid) return false;
+      const r = await editText(chatId, mid, waToTgHtml(m)).catch(() => null);
+      return Boolean(r?.ok);
+    },
+    deleteControlMsg: async () => false,
+  });
 }
 
 async function sendAdminAlert(text) {
@@ -254,17 +304,12 @@ const QUIZ_HELP = `📚 <b>Poll Preparation Menu</b>
 /q_preview — Preview post <i>(e.g. /q_preview P-01)</i>
 /q_contrib — Today's post selections &amp; duplicates
 /q_pending — Posts waiting for AI prep
-/q_reviewers — Reviewer activity &amp; bottleneck stats
-/q_set — Multi-line paste <i>(e.g. /q_set P-41 context|question|answer ...)</i>
 
 <b>⚙️ Actions &amp; Schedule</b>
 /q_save — Validate &amp; queue post <i>(e.g. /q_save P-01)</i>
 /q_promote — Move Spare to schedule <i>(e.g. /q_promote P-01)</i>
 /q_swap — Emergency swap <i>(e.g. /q_swap P-01)</i>
-/q_morning — Send 8 AM Quiz <i>(add test for sandbox)</i>
-/q_evening — Send 8 PM Answer &amp; Result <i>(add test for sandbox)</i>
-/q_pdf — Preview/send Weekly Leaderboard PDF <i>(add send to broadcast)</i>
-<i>Send photo with caption</i> <code>/q_poster P-41 morning|evening</code> <i>to upload posters</i>
+/q_pdf — Generate weekly result PDF
 /q_sync — Reload Poll Master Sheet
 /q_backup — Snapshot queue in Sheet`;
 
@@ -755,59 +800,6 @@ async function handleCommand(chatId, rawText, threadId = null) {
     return handleOutreachSubcommand(chatId, [sub, ...args], threadId);
   }
 
-
-  if (cmd === '/q_morning' || cmd === '/q_evening') {
-    const isTest = args[0]?.toLowerCase() === 'test';
-    const targetDate = (isTest ? args[1] : args[0]) || formatISTDate();
-    const isMorning = cmd === '/q_morning';
-    const run = async () => {
-      const prog = await reply(`Dispatching ${isMorning ? 'Morning Quiz' : 'Evening Answer & Result'} (${esc(targetDate)})...`);
-      const fn = isMorning ? quiz.dispatchMorningQuiz : quiz.dispatchEveningQuiz;
-      const res = await fn({
-        db,
-        wa: waBridge,
-        targetDate,
-        isTest,
-        sandboxJid: state.settings.CONTROL_GROUP_JID,
-      });
-      const msg = res.ok
-        ? `✅ Sent ${isMorning ? 'Morning Quiz' : 'Evening Result'} (Day <b>${esc(res.dayX)}</b> | <code>${esc(res.postId)}</code>) to <b>${esc(res.sentGroups.join(', '))}</b>.`
-        : `⚠️ ${esc(res.reason)}`;
-      return prog?.result?.message_id ? editText(chatId, prog.result.message_id, msg) : reply(msg);
-    };
-    if (isTest) return run();
-    return registerConfirm(chatId, `Confirm sending <b>LIVE ${isMorning ? 'Morning Quiz' : 'Evening Answer & Result'}</b> (${esc(targetDate)}) to <b>VSC + Climate Within</b>?`, run, threadId);
-  }
-
-  if (cmd === '/q_pdf') {
-    const sendLive = args.some((a) => a.toLowerCase() === 'send');
-    const isTest = args.some((a) => a.toLowerCase() === 'test');
-    const dayArg = args.find((a) => /^\d+(,\d+)*$/.test(a));
-    const dayList = dayArg ? dayArg.split(',') : null;
-    const prog = await reply('Generating Weekly Leaderboard PDF...');
-    const pkg = await quiz.generateWeeklyReportPackage({ dayList });
-    if (prog?.result?.message_id) {
-      await editText(chatId, prog.result.message_id, `Prepared <b>${esc(pkg.filename)}</b> (${pkg.ranked.length} participants, ${pkg.pollsCount} polls).`);
-    }
-    await sendDocument(chatId, pkg.filename, pkg.buffer, pkg.summaryText.slice(0, 950), threadId);
-    if (isTest) {
-      await quiz.broadcastWeeklyReport({ wa: waBridge, pkg, isTest: true, sandboxJid: state.settings.CONTROL_GROUP_JID });
-      return reply('✅ Sent Weekly Leaderboard PDF + Summary to <b>WA Test Sandbox</b>.');
-    }
-    if (sendLive) {
-      return registerConfirm(
-        chatId,
-        `Confirm broadcasting <b>${esc(pkg.filename)}</b> + summary to <b>VSC + Climate Within</b>?`,
-        async () => {
-          const sent = await quiz.broadcastWeeklyReport({ wa: waBridge, pkg, isTest: false });
-          await reply(`✅ Broadcast Weekly Leaderboard PDF to <b>${esc(sent.join(', '))}</b>.`);
-        },
-        threadId
-      );
-    }
-    return;
-  }
-
   if (cmd.startsWith('/q_')) {
     const qAliasMap = {
       status: '#status',
@@ -821,8 +813,6 @@ async function handleCommand(chatId, rawText, threadId = null) {
       pdf: '#pdf',
       sync: '#sync',
       backup: '#backup',
-      set: '#set',
-      reviewers: '#reviewers',
     };
     const mapped = qAliasMap[cmd.slice(3)] || `#${cmd.slice(3)}`;
     return handleCommand(chatId, `/quiz ${mapped} ${args.join(' ')}`.trim(), threadId);
@@ -968,31 +958,6 @@ async function pollLoop() {
           lastUpdateId = Math.max(lastUpdateId, u.update_id);
           if (u.callback_query) {
             await handleCallback(u.callback_query).catch((e) => console.error('[TG CB]', e.message));
-          } else if (u.message?.photo && u.message?.caption && /^\/q_poster\b/i.test(u.message.caption.trim())) {
-            const fromId = u.message.from?.id;
-            const chatId = u.message.chat?.id;
-            const threadId = u.message.message_thread_id || null;
-            if (!isAdmin(fromId)) continue;
-            const parts = u.message.caption.trim().split(/\s+/);
-            const postId = (parts[1] || '').toUpperCase();
-            const slot = (parts[2] || '').toLowerCase();
-            if (!postId || !['morning', 'evening'].includes(slot)) {
-              await sendText(chatId, 'Usage: send a photo with caption <code>/q_poster P-41 morning</code> or <code>/q_poster P-41 evening</code>', null, threadId);
-              continue;
-            }
-            const bestPhoto = u.message.photo[u.message.photo.length - 1];
-            const fileMeta = await tgApi('getFile', { file_id: bestPhoto.file_id });
-            const filePath = fileMeta?.result?.file_path;
-            if (!filePath) {
-              await sendText(chatId, '⚠️ Could not download photo from Telegram.', null, threadId);
-              continue;
-            }
-            const imgRes = await fetch(`https://api.telegram.org/file/bot${TELEGRAM_BOT_TOKEN}/${filePath}`);
-            const buf = Buffer.from(await imgRes.arrayBuffer());
-            await db.saveQuizPoster(postId, slot, buf, 'image/jpeg');
-            const col = slot === 'morning' ? 'Morning_Poster_Ref' : 'Evening_Poster_Ref';
-            await quiz.sheets.upsertRowObj('Post_Pipeline', 'Post_ID', postId, { [col]: `supabase:${postId}:${slot}` }).catch(() => {});
-            await sendText(chatId, `✅ Saved <b>${slot}</b> poster for <code>${esc(postId)}</code> in Supabase (auto-purges 48h after dispatch).`, null, threadId);
           } else if (u.message?.text) {
             const fromId = u.message.from?.id;
             const chatId = u.message.chat?.id;
@@ -1000,7 +965,7 @@ async function pollLoop() {
             if (!isAdmin(fromId)) continue;
             const replyToId = u.message.reply_to_message?.message_id;
             if (replyToId) {
-              const handledReply = await handleTelegramQuoteReply(chatId, replyToId, u.message.text, threadId).catch((e) => {
+              const handledReply = await handleTelegramQuoteReply(chatId, replyToId, u.message.text, threadId, u.message.reply_to_message?.text || '').catch((e) => {
                 console.error('[TG Reply Error]', e);
                 return false;
               });

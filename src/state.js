@@ -135,6 +135,15 @@ async function loadMasterState() {
     }
   }
 
+  try {
+    const savedPrompts = JSON.parse(state.settings.PENDING_PROMPTS_JSON || '{}');
+    const now = Date.now();
+    for (const [k, v] of Object.entries(savedPrompts)) {
+      if (v && (!v._createdAt || now - v._createdAt <= 24 * 3600 * 1000)) {
+        if (!state.pendingPrompts.has(k)) state.pendingPrompts.set(k, v);
+      }
+    }
+  } catch {}
   state.lastSyncAt = formatISTTimestamp();
   console.log(`[State] Loaded: ${state.bindings.length} bindings, ${state.members.length} members, ${state.activePolls.size} active polls.`);
 }
@@ -227,10 +236,56 @@ function isPaused(categoryKey) {
   return false;
 }
 
+
+function extractPromptKey(msgOrKey) {
+  if (!msgOrKey) return null;
+  if (typeof msgOrKey === 'string') return msgOrKey;
+  if (msgOrKey?.key?.id) return msgOrKey.key.id;
+  if (msgOrKey?.result?.message_id) return `tg:${msgOrKey.result.message_id}`;
+  return null;
+}
+
+const PERSISTABLE_PROMPT_TYPES = new Set([
+  'CONFIRM_SESSION', 'CONFIRM_REMINDERS', 'CONFIRM_JOIN', 'CONFIRM_EXIT',
+  'RESOLVE_VOTER', 'RESOLVE_DUPLICATE_COL', 'CONFIRM_DUPLICATE_POLL',
+]);
+
+function persistPendingPrompts() {
+  const now = Date.now();
+  const obj = {};
+  for (const [k, v] of state.pendingPrompts.entries()) {
+    if (!v || !PERSISTABLE_PROMPT_TYPES.has(v.type)) continue;
+    if (v._createdAt && now - v._createdAt > 24 * 3600 * 1000) continue;
+    obj[k] = v;
+  }
+  const json = JSON.stringify(obj);
+  if (json.length < 45000) {
+    saveSetting('PENDING_PROMPTS_JSON', json, 'Persisted quote-reply prompts (24h TTL)').catch(() => {});
+  }
+}
+
+function setPendingPrompt(msgOrKey, data) {
+  const key = extractPromptKey(msgOrKey);
+  if (!key) return null;
+  state.pendingPrompts.set(key, { ...data, _createdAt: Date.now() });
+  if (PERSISTABLE_PROMPT_TYPES.has(data?.type)) persistPendingPrompts();
+  return key;
+}
+
+function deletePendingPrompt(key) {
+  if (!key) return;
+  const had = state.pendingPrompts.get(key);
+  state.pendingPrompts.delete(key);
+  if (had && PERSISTABLE_PROMPT_TYPES.has(had.type)) persistPendingPrompts();
+}
+
 module.exports = {
   state,
   loadMasterState,
   saveSetting,
+  extractPromptKey,
+  setPendingPrompt,
+  deletePendingPrompt,
   registerMember,
   findMember,
   saveActivePoll,

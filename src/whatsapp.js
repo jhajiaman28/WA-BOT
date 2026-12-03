@@ -16,7 +16,7 @@ const QRCode = require('qrcode');
 const { normalizePhone } = require('./config');
 const db = require('./db');
 const google = require('./google');
-const { state } = require('./state');
+const { state , setPendingPrompt } = require('./state');
 const { processIncomingMessage } = require('./commands');
 const gita = require('./categories/gitaAttendance');
 const memberTracker = require('./memberTracker');
@@ -88,27 +88,6 @@ async function sendGroupMentionText(groupJid, text, mentions = []) {
   return sent;
 }
 
-
-async function sendGroupImage(groupJid, buffer, caption = '') {
-  if (!sock || !groupJid || !isConnected || !buffer) return null;
-  const sent = await sock.sendMessage(groupJid, { image: buffer, caption });
-  if (sent?.key?.id) {
-    trackSentMsgId(sent.key.id);
-    await db.saveSentMessage(sent.key, sent.message);
-  }
-  return sent;
-}
-
-async function sendGroupDocument(groupJid, buffer, fileName, mimetype = 'application/pdf', caption = '') {
-  if (!sock || !groupJid || !isConnected || !buffer) return null;
-  const sent = await sock.sendMessage(groupJid, { document: buffer, fileName, mimetype, caption });
-  if (sent?.key?.id) {
-    trackSentMsgId(sent.key.id);
-    await db.saveSentMessage(sent.key, sent.message);
-  }
-  return sent;
-}
-
 async function sendGroupText(groupJid, text) {
   if (!sock || !groupJid || !isConnected) return null;
   const sent = await sock.sendMessage(groupJid, { text });
@@ -159,8 +138,7 @@ async function sendDM(targetJid, text) {
 async function sendControlMsg(text) {
   // Route operational notifications to Telegram first; fall back to WA Test Sandbox if Telegram isn't configured
   if (telegram.isTelegramConfigured()) {
-    await telegram.sendAdminAlert(text);
-    return null;
+    return telegram.sendAdminAlert(text);
   }
   const jid = state.settings.CONTROL_GROUP_JID;
   if (!sock || !jid || !isConnected) return null;
@@ -511,27 +489,6 @@ async function startWhatsApp({ manual = false } = {}) {
           await db.saveSentMessage(msg.key, inner);
         }
 
-
-        if (inner.reactionMessage) {
-          if (state.settings.EMERGENCY_STOP !== 'TRUE') {
-            const rx = inner.reactionMessage;
-            const targetChat = rx.key?.remoteJid || msg.key.remoteJid;
-            const targetId = rx.key?.id;
-            const emoji = rx.text || '';
-            const reviewer = msg.pushName || db.getNameForLid(msg.key.participant) || 'Reviewer';
-            if (targetChat && targetId && emoji) {
-              await quiz.handlePipelineReaction?.({
-                chatJid: targetChat,
-                targetMsgId: targetId,
-                emoji,
-                reviewerName: reviewer,
-                sendPollAlert: (t) => telegram.sendTopicAlert('poll', t),
-              });
-            }
-          }
-          continue;
-        }
-
         if (inner.pollUpdateMessage) {
           if (state.settings.EMERGENCY_STOP === 'TRUE') continue;
           const pu = inner.pollUpdateMessage;
@@ -564,31 +521,6 @@ async function startWhatsApp({ manual = false } = {}) {
               } catch (e) {
                 console.warn('[Outreach Vote Decrypt Skip]', e.message);
               }
-            }
-            continue;
-          }
-
-
-          const quizPoll = await db.getQuizActivePoll(pollId);
-          if (quizPoll && quizPoll.secret) {
-            try {
-              const { decrypted, voterJid } = tryDecryptVote(pu, msg, quizPoll);
-              const selectedHashes = (decrypted?.selectedOptions || []).map((b) => Buffer.from(b).toString('hex'));
-              const selectedNames = quizPoll.options.filter((opt) =>
-                selectedHashes.includes(crypto.createHash('sha256').update(opt).digest('hex'))
-              );
-              const resolvedPhone = voterJid.includes('@lid')
-                ? (db.getPhoneForLid(voterJid) || msg.key.participantAlt || '')
-                : voterJid;
-              await quiz.handleQuizVote({
-                poll: quizPoll,
-                voterJid,
-                resolvedPhone,
-                pushName: msg.pushName || db.getNameForLid(voterJid) || '',
-                selectedOptions: selectedNames.length ? selectedNames : ['__UNVOTE__'],
-              });
-            } catch (e) {
-              console.warn('[Quiz Vote Decrypt Skip]', e.message);
             }
             continue;
           }
@@ -638,19 +570,6 @@ async function startWhatsApp({ manual = false } = {}) {
             }
           }
           if (isExplicitUnavail) continue;
-        }
-
-
-        if (state.settings.EMERGENCY_STOP !== 'TRUE') {
-          const handledPipe = await quiz.handlePipelineMessage?.({
-            chatJid,
-            msgId: msg.key.id,
-            senderName: msg.pushName || db.getNameForLid(senderJid) || 'Team Member',
-            text,
-            quotedId,
-            sendPollAlert: (t) => telegram.sendTopicAlert('poll', t),
-          });
-          if (handledPipe) continue;
         }
 
         const pollCtrlJid = quiz.getPollControlJid?.();
@@ -724,38 +643,6 @@ async function startWhatsApp({ manual = false } = {}) {
             continue;
           }
 
-
-          // Quiz Vote Update Backup
-          const quizPollUpd = await db.getQuizActivePoll(key.id);
-          if (quizPollUpd) {
-            const pollMsg = await db.getSentMessage(key);
-            const agg = getAggregateVotesInPollMessage({
-              message: pollMsg || buildFallbackPollMsg(quizPollUpd),
-              pollUpdates: update.pollUpdates,
-            });
-            for (const u of update.pollUpdates) {
-              const rawVoter = u.pollUpdateMessageKey?.fromMe
-                ? sock.user?.id
-                : (u.pollUpdateMessageKey?.participant || u.pollUpdateMessageKey?.remoteJid);
-              const voterJid = jidNormalizedUser(rawVoter);
-              const voterPhone = normalizePhone(voterJid);
-              const votedOption = agg.find((a) =>
-                a.voters.some((v) => v === voterJid || (voterPhone && normalizePhone(v) === voterPhone))
-              )?.name;
-              if (votedOption) {
-                const resolvedPhone = voterJid.includes('@lid') ? (db.getPhoneForLid(voterJid) || '') : voterJid;
-                await quiz.handleQuizVote({
-                  poll: quizPollUpd,
-                  voterJid,
-                  resolvedPhone,
-                  pushName: db.getNameForLid(voterJid) || '',
-                  selectedOptions: [votedOption],
-                });
-              }
-            }
-            continue;
-          }
-
           const poll = state.activePolls.get(key.id);
           if (!poll) continue;
           const pollMsg = await db.getSentMessage(key);
@@ -803,31 +690,27 @@ async function startWhatsApp({ manual = false } = {}) {
           const msg = await sendControlMsg(
             `👋 *New Member Joined* *${binding.groupName}* (\`${p}\`).\nQuote-reply with their official short name to add alphabetically to *${binding.targetTab}*, or reply *Skip*.`
           );
-          if (msg?.key?.id) {
-            const isLid = p.endsWith('@lid');
-            state.pendingPrompts.set(msg.key.id, {
-              type: 'CONFIRM_JOIN',
-              binding,
-              phoneJid: isLid ? '' : p,
-              lid: isLid ? p : '',
-            });
-          }
+          const isLid = p.endsWith('@lid');
+          setPendingPrompt(msg, {
+            type: 'CONFIRM_JOIN',
+            binding,
+            phoneJid: isLid ? '' : p,
+            lid: isLid ? p : '',
+          });
         } else if (action === 'remove' || action === 'leave') {
           const existing = state.members.find((m) => m.groupKey === binding.bindKey && (m.phoneJid === p || m.lid === p));
           const memberName = existing?.officialName || p;
           const msg = await sendControlMsg(
             `🚪 *Member ${action === 'remove' ? 'Removed' : 'Left'}* *${binding.groupName}*: *${memberName}*.\nQuote-reply *Yes* to confirm exit log or *No* to skip.`
           );
-          if (msg?.key?.id) {
-            state.pendingPrompts.set(msg.key.id, {
-              type: 'CONFIRM_EXIT',
-              groupName: binding.groupName,
-              groupJid: id,
-              memberName,
-              phoneJid: p,
-              action,
-            });
-          }
+          setPendingPrompt(msg, {
+            type: 'CONFIRM_EXIT',
+            groupName: binding.groupName,
+            groupJid: id,
+            memberName,
+            phoneJid: p,
+            action,
+          });
         }
       }
     } catch (err) {
@@ -849,8 +732,6 @@ module.exports = {
   startWhatsApp,
   stopWhatsApp,
   sendGroupText,
-  sendGroupImage,
-  sendGroupDocument,
   sendGroupMentionText,
   sendControlMsg,
   editControlMsg,

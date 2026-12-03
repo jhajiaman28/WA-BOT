@@ -1,6 +1,6 @@
 const { formatISTDate, normalizePhone } = require('../config');
 const google = require('../google');
-const { state, findMember, registerMember, saveActivePoll } = require('../state');
+const { state, findMember, registerMember, saveActivePoll , setPendingPrompt } = require('../state');
 
 const CATEGORY = 'gita_attendance';
 
@@ -59,14 +59,12 @@ async function askSessionConfirmation(sendControlMsg, binding) {
   const msg = await sendControlMsg(
     `⏰ *9:00 PM Check (${today})*\nSession in sheet: *${session}*\n\nQuote-reply with a new session name to override, *OK* to confirm, or *Cancel* to skip tonight's poll. (Auto-sends at 10:00 PM if unchanged.)`
   );
-  if (msg?.key?.id) {
-    state.pendingPrompts.set(msg.key.id, {
-      type: 'CONFIRM_SESSION',
-      bindKey: binding.bindKey,
-      targetDate: today,
-      sessionName: found?.sessionName || '',
-    });
-  }
+  setPendingPrompt(msg, {
+    type: 'CONFIRM_SESSION',
+    bindKey: binding.bindKey,
+    targetDate: today,
+    sessionName: found?.sessionName || '',
+  });
 }
 
 async function dispatchGitaPoll({ sendPoll, sendControlMsg, binding, targetDate, sessionOverride, fourthOptionOverride, force = false, isTest = false }) {
@@ -170,9 +168,7 @@ async function markMemberVote({ poll, officialName, symbol, sendControlMsg }) {
     const msg = await sendControlMsg(
       `⚠️ Duplicate name *${officialName}* found in sheet: ${list}.\nQuote-reply with the exact column letter (e.g., *${matches[0].colLetter}*) to mark *${symbol}* for ${poll.targetDate}.`
     );
-    if (msg?.key?.id) {
-      state.pendingPrompts.set(msg.key.id, { type: 'RESOLVE_DUPLICATE_COL', poll, symbol, rowNum: dateRow.rowNum });
-    }
+    setPendingPrompt(msg, { type: 'RESOLVE_DUPLICATE_COL', poll, symbol, rowNum: dateRow.rowNum });
   } else {
     await sendControlMsg(`⚠️ Name *${officialName}* not found in Row 2 of *${poll.targetTab}*.`);
   }
@@ -200,16 +196,14 @@ async function handleVote({ poll, voterJid, pushName, selectedOptions, sendContr
     `❓ *Unrecognized Voter* (+${phone}, Name: "${pushName || 'Unknown'}") voted *${symbol}* on *${poll.targetDate}*.${suggestion}\n\nQuote-reply:\n• *Yes* (confirm suggested)\n• *No = ExactName* (save permanently)\n• *Today = ExactName* (mark today only)\n• *Skip* (ignore)`
   );
 
-  if (msg?.key?.id) {
-    state.pendingPrompts.set(msg.key.id, {
-      type: 'RESOLVE_VOTER',
-      poll,
-      voterJid,
-      groupKey: binding.bindKey,
-      suggestedName: candidate?.name || '',
-      symbol,
-    });
-  }
+  setPendingPrompt(msg, {
+    type: 'RESOLVE_VOTER',
+    poll,
+    voterJid,
+    groupKey: binding.bindKey,
+    suggestedName: candidate?.name || '',
+    symbol,
+  });
 }
 
 async function addNewMemberAlphabetical({ sheetId, tabName, officialName, phoneJid, lid, groupKey, sendControlMsg }) {
