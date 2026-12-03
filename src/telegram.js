@@ -231,7 +231,10 @@ const OUTREACH_HELP = `📞 <b>Outreach &amp; Callers Menu</b>
 <b>👥 Callers &amp; Daily Flow</b>
 /o_poll — Post poll <i>(or /o_poll status to view votes)</i>
 /o_assign — Assign Today's Calls (voters only)
-/o_give — Manually allot calls <i>(e.g. /o_give Amit 5)</i>
+/o_give — Allot calls <i>(e.g. /o_give Amit, Estuti 5)</i>
+/o_swap — Replace/shift calls <i>(e.g. /o_swap Amit 2 | Amit all | Amit -&gt; Estuti)</i>
+/o_prio — Set caller priority event <i>(e.g. /o_prio Himanshu Utsarg Sports)</i>
+/o_format — Auto-format Todays Calls now
 /o_off — Turn caller off <i>(e.g. /o_off Amit [days, default 1])</i>
 /o_on — Mark caller available again <i>(e.g. /o_on Amit)</i>
 
@@ -397,22 +400,68 @@ async function handleOutreachSubcommand(chatId, args, threadId) {
   if (sub === 'give') {
     const lastIsNum = /^\d+$/.test(rest[rest.length - 1] || '');
     const count = lastIsNum ? Number(rest[rest.length - 1]) : null;
-    const callerQuery = (lastIsNum ? rest.slice(0, -1) : rest).join(' ').trim();
-    if (!callerQuery) return reply('Usage: <code>/o_give &lt;Caller Name&gt; [count]</code>');
+    const rawNames = (lastIsNum ? rest.slice(0, -1) : rest).join(' ').trim();
+    const callersList = rawNames.split(',').map((s) => s.trim()).filter(Boolean);
+    if (!callersList.length) return reply('Usage: <code>/o_give &lt;Caller1, Caller2&gt; [count]</code>');
     return registerConfirm(
       chatId,
-      `Confirm manually allotting <b>${count || 'default cap'}</b> call(s) to <b>${esc(callerQuery)}</b>?`,
+      `Confirm manually allotting <b>${count || 'default cap'}</b> call(s) to <b>${esc(callersList.join(', '))}</b>?`,
       async () => {
-        await outreachMaster.assignCallsToSingleCaller({
-          callerQuery,
-          count,
-          sendGroupMentionText: waBridge.sendGroupMentionText || waBridge.sendGroupText,
-          sendNotice: (m) => reply(esc(m)),
-          reason: 'manual',
-        });
+        for (const callerQuery of callersList) {
+          await outreachMaster.assignCallsToSingleCaller({
+            callerQuery,
+            count,
+            sendGroupMentionText: waBridge.sendGroupMentionText || waBridge.sendGroupText,
+            sendNotice: (m) => reply(esc(m)),
+            reason: 'manual',
+          });
+        }
       },
       threadId
     );
+  }
+
+  if (sub === 'swap') {
+    const raw = rest.join(' ').trim();
+    if (!raw) {
+      return reply(
+        'Usage:\n' +
+        '• <code>/o_swap Amit 2</code> (replace S.No. 2)\n' +
+        '• <code>/o_swap Amit all</code> (replace all pending)\n' +
+        '• <code>/o_swap Amit -&gt; Estuti</code> (shift all pending)\n' +
+        '• <code>/o_swap Amit 2 -&gt; Estuti</code> (shift S.No. 2)'
+      );
+    }
+    const [leftRaw, rightRaw] = raw.split(/->|→/).map((s) => (s || '').trim());
+    const leftTokens = leftRaw.split(/\s+/).filter(Boolean);
+    const lastTok = leftTokens[leftTokens.length - 1] || '';
+    const hasSel = leftTokens.length >= 2 && (/^\d+$/.test(lastTok) || lastTok.toLowerCase() === 'all');
+    const selector = hasSel ? lastTok : 'all';
+    const callerQuery = (hasSel ? leftTokens.slice(0, -1) : leftTokens).join(' ').trim();
+    const targetCallerQuery = rightRaw || '';
+    await outreachMaster.swapCallerCalls({
+      callerQuery,
+      selector,
+      targetCallerQuery,
+      sendGroupMentionText: waBridge.sendGroupMentionText || waBridge.sendGroupText,
+      sendNotice: (m) => reply(esc(m)),
+    });
+    return;
+  }
+
+  if (sub === 'prio') {
+    const callerQuery = (rest[0] || '').trim();
+    const eventsText = rest.slice(1).join(' ').trim();
+    if (!callerQuery || !eventsText) {
+      return reply('Usage: <code>/o_prio &lt;Caller&gt; &lt;Event1, Event2 | clear&gt;</code>');
+    }
+    const res = await outreachMaster.setCallerPriorityEvents({ callerQuery, eventsText });
+    return reply(esc(res.message));
+  }
+
+  if (sub === 'format') {
+    const cnt = await outreachMaster.formatDashboardNow();
+    return reply(`Formatted <b>Todays Calls</b> (${cnt} active row(s); empty rows cleared).`);
   }
 
   if (sub === 'assign') {

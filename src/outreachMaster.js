@@ -33,6 +33,13 @@ const TODAY_HEADERS = [
 const DAYS_OF_WEEK = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 let dirCache = { map: new Map(), skipped: [], fetchedAt: 0 };
 const alertedKeywordGroups = new Set();
+const recentAvailVotes = new Map();
+let todaysCallsChain = Promise.resolve();
+function withTodaysCallsLock(fn) {
+  const next = todaysCallsChain.then(fn, fn);
+  todaysCallsChain = next.catch(() => {});
+  return next;
+}
 
 function getOutreachSheetId() {
   return state.settings.MASTER_OUTREACH_SHEET_ID || DEFAULT_MASTER_OUTREACH_ID;
@@ -659,7 +666,11 @@ async function sendWeeklyAvailabilityPoll({ sendPoll, sendNotice }) {
   }
 }
 
-async function assignCallsToSingleCaller({ callerQuery, count = null, sendGroupMentionText = null, sendNotice = null, reason = 'manual' }) {
+async function assignCallsToSingleCaller(opts) {
+  return withTodaysCallsLock(() => _assignCallsToSingleCallerImpl(opts));
+}
+
+async function _assignCallsToSingleCallerImpl({ callerQuery, count = null, sendGroupMentionText = null, sendNotice = null, reason = 'manual' }) {
   const masterId = getOutreachSheetId();
   const dashId = getDashboardSheetId();
   const [masterRowsRaw, rosterRows, todaysRowsRaw] = await Promise.all([
@@ -710,8 +721,9 @@ async function assignCallsToSingleCaller({ callerQuery, count = null, sendGroupM
     const matchesFocus = matchIdx >= 0;
     if (focusMode === 'sole' && focusKeywords.length && !matchesFocus) continue;
 
+    const callerPrioBonus = callerMatchesPriorityEvent(caller, r) ? -20 : 0;
     const sameCallerBonus = r[9] && r[9].toLowerCase() === caller.name.toLowerCase() ? -10 : 0;
-    const prio = (matchesFocus ? matchIdx : (isAdminRecall ? focusKeywords.length + 1 : focusKeywords.length + 2)) + sameCallerBonus;
+    const prio = (matchesFocus ? matchIdx : (isAdminRecall ? focusKeywords.length + 1 : focusKeywords.length + 2)) + callerPrioBonus + sameCallerBonus;
     eligible.push({ rowIndex: i, row: r, priority: prio });
   }
 
@@ -779,6 +791,14 @@ async function handleAvailabilityVote({ voterJid, pushName, selectedOptions, sen
   const p10 = last10(resolved);
   const days = (selectedOptions || []).filter((d) => d && d !== '__UNVOTE__');
   const key = p10 || voterJid;
+
+  // Deduplicate rapid duplicate Baileys events (messages.upsert + messages.update) for the exact same vote
+  const sig = [...days].sort().join('|');
+  const prev = recentAvailVotes.get(key);
+  if (prev && prev.sig === sig && Date.now() - prev.ts < 12000) {
+    return;
+  }
+  recentAvailVotes.set(key, { sig, ts: Date.now() });
   if (days.length) {
     votes[key] = { name: regName || pushName || p10 || key, days };
   } else {
@@ -955,7 +975,7 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice, targetDateOb
     for (const c of availableCallers) {
       if (assignedByCaller.get(c.name).length >= c.cap) continue;
       const hasPrioEvents = (c.allowedEvents || []).length > 0;
-      let picked = hasPrioEvents ? pickBestForCaller(c, restrictedPool.filter((it) => callerMatchesPriorityEvent(c, it.row))) : null;
+      let picked = hasPrioEvents ? pickBestForCaller(c, remainingQueue.filter((it) => callerMatchesPriorityEvent(c, it.row))) : null;
       if (!picked) picked = pickBestForCaller(c, generalPool);
       if (picked) {
         usedIndices.add(picked.rowIndex);
@@ -1437,6 +1457,187 @@ async function getAvailabilityPollStatus() {
   };
 }
 
+
+async function setCallerPriorityEvents({ callerQuery, eventsText }) {
+  const masterId = getOutreachSheetId();
+  const rosterRows = await google.getRows(masterId, 'Callers_Roster!A2:G').catch(() => []);
+  const q = String(callerQuery || '').trim().toLowerCase();
+  const q10 = last10(callerQuery || '');
+  const idx = rosterRows.findIndex((r) => {
+    const n = (r[0] || '').trim().toLowerCase();
+    const p = last10(r[1] || '');
+    return (q10 && p === q10) || n === q || n.includes(q);
+  });
+  if (idx < 0) return { ok: false, message: `Caller "${callerQuery}" not found in Callers_Roster.` };
+  const rowNum = idx + 2;
+  const callerName = (rosterRows[idx][0] || '').trim();
+  const val = /^(clear|none|reset|default)$/i.test(String(eventsText || '').trim()) ? '' : String(eventsText || '').trim();
+  await google.updateRange(masterId, `Callers_Roster!F${rowNum}`, [[val]], 'RAW');
+  return {
+    ok: true,
+    message: val
+      ? `Set priority events for ${callerName}: ${val}`
+      : `Cleared custom priority events for ${callerName} (now follows global focus).`,
+  };
+}
+
+async function swapCallerCalls({ callerQuery, selector = 'all', targetCallerQuery = '', sendGroupMentionText = null, sendNotice = null }) {
+  return withTodaysCallsLock(async () => {
+    const masterId = getOutreachSheetId();
+    const dashId = getDashboardSheetId();
+    const [masterRowsRaw, rosterRows, todaysRowsRaw] = await Promise.all([
+      google.getRows(masterId, 'Master_Outreach!A2:P').catch(() => []),
+      google.getRows(masterId, 'Callers_Roster!A2:G').catch(() => []),
+      google.getRows(dashId, 'Todays Calls!A2:H').catch(() => []),
+    ]);
+
+    const parsed = parseRosterWithStatus(rosterRows);
+    const findCaller = (qRaw) => {
+      const q = String(qRaw || '').trim().toLowerCase();
+      const q10 = last10(qRaw || '');
+      return parsed.find((c) => (q10 && c.phone10 === q10) || c.name.toLowerCase() === q || c.name.toLowerCase().includes(q));
+    };
+
+    const caller = findCaller(callerQuery);
+    if (!caller) {
+      if (sendNotice) await sendNotice(`Caller "${callerQuery}" not found in active Callers_Roster.`);
+      return 0;
+    }
+
+    const targetCaller = targetCallerQuery ? findCaller(targetCallerQuery) : null;
+    if (targetCallerQuery && !targetCaller) {
+      if (sendNotice) await sendNotice(`Target caller "${targetCallerQuery}" not found in active Callers_Roster.`);
+      return 0;
+    }
+
+    const todayRows = todaysRowsRaw.map((r) => Array.from({ length: 8 }, (_, k) => (r[k] || '').trim()));
+    const isAll = !selector || String(selector).toLowerCase() === 'all';
+    const targetSno = isAll ? null : String(Number(selector));
+
+    const matchIndices = [];
+    todayRows.forEach((r, idx) => {
+      if (r[0].toLowerCase() !== caller.name.toLowerCase()) return;
+      if ((r[7] || '').includes('Done')) return;
+      if (isAll || r[1] === targetSno) matchIndices.push(idx);
+    });
+
+    if (!matchIndices.length) {
+      if (sendNotice) await sendNotice(`No matching pending call(s) found for ${caller.name}${isAll ? '' : ` (S.No. ${targetSno})`}.`);
+      return 0;
+    }
+
+    const masterRows = masterRowsRaw.map((row) => Array.from({ length: 16 }, (_, idx) => (row[idx] || '').trim()));
+
+    // Mode 1: Shift matching pending call(s) to another caller
+    if (targetCaller) {
+      const shiftedNames = [];
+      for (const idx of matchIndices) {
+        const r = todayRows[idx];
+        const p10 = last10(r[3]);
+        r[0] = targetCaller.name;
+        shiftedNames.push(r[2]);
+        const mRow = masterRows.find((m) => last10(m[2]) === p10);
+        if (mRow) mRow[9] = targetCaller.name;
+      }
+      // Re-number S. No. per caller and rebuild links
+      const seqByCaller = new Map();
+      for (const r of todayRows) {
+        const key = r[0];
+        const n = (seqByCaller.get(key) || 0) + 1;
+        seqByCaller.set(key, n);
+        r[1] = String(n);
+        r[3] = formatDialablePhone(r[3]);
+        r[6] = buildResponseLinkFormula({ caller: r[0], name: r[2], phone: r[3], event: r[4] });
+      }
+      await google.rewriteTab(dashId, 'Todays Calls', TODAY_HEADERS, todayRows, 'USER_ENTERED');
+      await google.formatTodaysCallsTab(dashId, todayRows).catch((e) => console.warn('[Format Todays Calls]', e.message));
+      await google.rewriteTab(masterId, 'Master_Outreach', MASTER_HEADERS, masterRows);
+      if (sendNotice) await sendNotice(`Shifted ${matchIndices.length} call(s) from ${caller.name} to ${targetCaller.name}: ${shiftedNames.join(', ')}`);
+      return matchIndices.length;
+    }
+
+    // Mode 2: Replace matching pending call(s) with fresh eligible contacts
+    const excludedPhones = new Set(todayRows.map((r) => last10(r[3])).filter(Boolean));
+    for (const idx of matchIndices) {
+      const oldP10 = last10(todayRows[idx][3]);
+      const mRow = masterRows.find((m) => last10(m[2]) === oldP10);
+      if (mRow && mRow[9].toLowerCase() === caller.name.toLowerCase()) mRow[9] = '';
+    }
+
+    const todayNum = parseDateComparable(formatISTDate());
+    const focusMode = (state.settings.OUTREACH_FOCUS_MODE || '').toLowerCase();
+    const focusRaw = (state.settings.OUTREACH_FOCUS_EVENT || '').toLowerCase();
+    const focusKeywords = focusRaw.split(',').map((s) => s.trim()).filter(Boolean);
+    const eligible = [];
+    for (let i = 0; i < masterRows.length; i++) {
+      const r = masterRows[i];
+      const p10 = last10(r[2]);
+      if (r[6].toLowerCase() === 'exited' || !p10 || excludedPhones.has(p10)) continue;
+      const status = r[10] || 'Not Called';
+      const review = r[15] || '';
+      if (review.includes('✅') || review.includes('❌') || review.includes('❓')) continue;
+      const nextNum = parseDateComparable(r[13] || '');
+      const isAdminRecall = review.includes('🔁') && (nextNum === null || nextNum <= todayNum);
+      if (status !== 'Not Called' && !isAdminRecall) continue;
+      if (!callerCanTakeContact(caller, r)) continue;
+      const hay = `${r[3]} ${r[4]} ${r[5]}`.toLowerCase();
+      const matchIdx = focusKeywords.length ? focusKeywords.findIndex((k) => hay.includes(k)) : -1;
+      if (focusMode === 'sole' && focusKeywords.length && matchIdx < 0) continue;
+      const callerPrioBonus = callerMatchesPriorityEvent(caller, r) ? -20 : 0;
+      const prio = (matchIdx >= 0 ? matchIdx : (isAdminRecall ? focusKeywords.length + 1 : focusKeywords.length + 2)) + callerPrioBonus;
+      eligible.push({ rowIndex: i, row: r, priority: prio });
+    }
+
+    const cg = getCallerGender(caller.name);
+    eligible.sort((a, b) =>
+      a.priority - b.priority
+      || genderPreferenceRank(cg, inferContactGender(a.row[1])) - genderPreferenceRank(cg, inferContactGender(b.row[1]))
+      || contactSortName(a.row[1]).localeCompare(contactSortName(b.row[1]))
+    );
+
+    const replacements = eligible.slice(0, matchIndices.length);
+    if (!replacements.length) {
+      if (sendNotice) await sendNotice(`No replacement contacts available for ${caller.name}.`);
+      return 0;
+    }
+
+    const swappedLabels = [];
+    matchIndices.forEach((tIdx, k) => {
+      const rep = replacements[k];
+      if (!rep) return;
+      const oldName = todayRows[tIdx][2];
+      const r = rep.row;
+      r[9] = caller.name;
+      masterRows[rep.rowIndex] = r;
+      const shortEv = shortEventLabel(r[5]);
+      const dialPhone = formatDialablePhone(r[2]);
+      const roleCollege = [r[7], r[8]].filter(Boolean).join(' — ');
+      todayRows[tIdx] = [caller.name, todayRows[tIdx][1], r[1], dialPhone, shortEv, roleCollege, '', '⏳ Pending'];
+      swappedLabels.push(`${oldName} -> ${r[1]}`);
+    });
+
+    for (const r of todayRows) {
+      r[3] = formatDialablePhone(r[3]);
+      r[6] = buildResponseLinkFormula({ caller: r[0], name: r[2], phone: r[3], event: r[4] });
+    }
+
+    await google.rewriteTab(dashId, 'Todays Calls', TODAY_HEADERS, todayRows, 'USER_ENTERED');
+    await google.formatTodaysCallsTab(dashId, todayRows).catch((e) => console.warn('[Format Todays Calls]', e.message));
+    await google.rewriteTab(masterId, 'Master_Outreach', MASTER_HEADERS, masterRows);
+    if (sendNotice) await sendNotice(`Swapped ${swappedLabels.length} call(s) for ${caller.name}:
+• ${swappedLabels.join('
+• ')}`);
+    return swappedLabels.length;
+  });
+}
+
+async function formatDashboardNow() {
+  const dashId = getDashboardSheetId();
+  const todaysRows = await google.getRows(dashId, 'Todays Calls!A2:H').catch(() => []);
+  await google.formatTodaysCallsTab(dashId, todaysRows);
+  return todaysRows.length;
+}
+
 module.exports = {
   getOutreachControlJid,
   getCallersGroupJid,
@@ -1450,6 +1651,9 @@ module.exports = {
   handleAvailabilityVote,
   assignDailyCalls,
   assignCallsToSingleCaller,
+  swapCallerCalls,
+  setCallerPriorityEvents,
+  formatDashboardNow,
   buildUnavailableProposal,
   executeReassignment,
   syncFormResponsesAndReport,

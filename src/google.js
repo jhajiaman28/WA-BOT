@@ -213,7 +213,8 @@ async function formatTodaysCallsTab(spreadsheetId, dataRows = [], tabName = 'Tod
   const sheet = (meta.data.sheets || []).find((s) => s.properties.title === tabName);
   if (!sheet) return;
   const sheetId = sheet.properties.sheetId;
-  const totalGridRows = Math.max(sheet.properties.gridProperties?.rowCount || 200, dataRows.length + 20);
+  const actualRows = sheet.properties.gridProperties?.rowCount || 100;
+  const totalGridRows = Math.min(actualRows, Math.max(200, dataRows.length + 20));
   const colCount = 8; // A:H
   const filledCount = dataRows.length;
 
@@ -288,7 +289,6 @@ async function formatTodaysCallsTab(spreadsheetId, dataRows = [], tabName = 'Tod
     {
       setDataValidation: {
         range: { sheetId, startRowIndex: 1, endRowIndex: totalGridRows, startColumnIndex: 0, endColumnIndex: colCount },
-        rule: null,
       },
     },
     {
