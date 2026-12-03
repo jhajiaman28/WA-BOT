@@ -11,6 +11,40 @@ const activeState = {
   aborted: false,
 };
 
+function parseQuestionAndOptionsBlock(rawText) {
+  const lines = String(rawText || '').split(/\r?\n/);
+  const options = [];
+  const qLines = [];
+  let inOptions = false;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^🎯\s*\*?Options/i.test(trimmed) || /^_{4,}$/.test(trimmed)) {
+      inOptions = true;
+      continue;
+    }
+    const optMatch = trimmed.match(/^(?:[1-5]️⃣|[1-5][\.\)])\s*\*?([A-E])\)?\*?\s*(.+)$/i);
+    if (optMatch) {
+      inOptions = true;
+      options.push(optMatch[2].trim());
+    } else if (!inOptions) {
+      qLines.push(line);
+    }
+  }
+
+  const question = qLines
+    .join('\n')
+    .replace(/^❓\s*\*?Question:?\*?\s*/i, '')
+    .trim();
+  return { question: question || rawText.trim(), options };
+}
+
+function extractCorrectOptionFromAnswer(rawText) {
+  const m = String(rawText || '').match(/Correct Answer:\*?\s*\*?Option\s+([A-E])\b/i)
+    || String(rawText || '').match(/\*Option\s+([A-E])\*/i);
+  return m ? `Option ${m[1].toUpperCase()}` : '';
+}
+
 function formatHelp() {
   return [
     '*📚 Poll Control — Command Reference*',
@@ -27,6 +61,7 @@ function formatHelp() {
     '*Manual AI Handoff Commands (Until Phase 2)*',
     '• `#pending_ai` — Show posts waiting for `/poll-preparation`',
     '• `#submit_q <P-XX> <text>` — Submit 5 questions → Name Review',
+    '• `#set <P-XX> <topic|context|question|answer> <multi-line text>` — Paste full WhatsApp blocks easily',
     '• `#submit_pkg <P-XX> <topic> | <context> | <q> | <A;;B;;C;;D> | <correct> | <ans> | <m_img> | <e_img>`',
     '• `#log_analysis <Day_X> <theme> | <notes>` — Optional post-quiz AI note',
     '',
@@ -34,7 +69,8 @@ function formatHelp() {
     '• `#calendar` — 7–14 day quiz schedule view',
     '• `#preview <P-XX>` — Render morning & evening blocks',
     '• `#contrib` — Today’s Post Selection tracker & duplicates',
-    '• `#save_quiz <P-XX>` — Validate & queue finalized post',
+    '• `#reviewers` — Stage bottleneck & reviewer activity summary',
+    '• `#save_quiz <P-XX> [DD/MM/YY]` — Validate & queue finalized post',
     '• `#promote <P-XX> [DD/MM/YY]` — Move Spare Post to schedule',
     '• `#swap <P-XX>` — Emergency pre-dispatch swap',
     '• `#autopick <P-XX> on/off` — Tag Spare Post for Auto-Pick',
@@ -136,8 +172,44 @@ async function handlePollControlMessage({ remoteJid, senderJid, text, sheets, pe
     return { reply: `🤖 *Posts Waiting Manual AI Input:*\n${lines.join('\n')}` };
   }
 
+  if (cmd === '#set') {
+    const postId = (parts[1] || '').toUpperCase();
+    const field = (parts[2] || '').toLowerCase();
+    const value = trimmed.replace(/^#set\s+\S+\s+\S+\s*/i, '').trim();
+    if (!postId || !['topic', 'context', 'question', 'answer', 'correct'].includes(field) || !value) {
+      return { reply: '❌ Usage: `#set <P-XX> <topic|context|question|answer|correct> <multi-line text>`' };
+    }
+
+    const updates = { Last_Updated: getISTTimestamp() };
+    let note = '';
+    if (field === 'topic') {
+      updates.Topic = value;
+    } else if (field === 'context') {
+      updates.Morning_Context = value;
+    } else if (field === 'question') {
+      const parsed = parseQuestionAndOptionsBlock(value);
+      updates.Question = parsed.question;
+      if (parsed.options.length >= 4) {
+        updates.Options_JSON = JSON.stringify(parsed.options);
+        note = ` (+ auto-parsed ${parsed.options.length} options)`;
+      }
+    } else if (field === 'answer') {
+      updates.Evening_Answer = value;
+      const autoCorrect = extractCorrectOptionFromAnswer(value);
+      if (autoCorrect) {
+        updates.Correct_Option = autoCorrect;
+        note = ` (+ auto-detected ${autoCorrect})`;
+      }
+    } else if (field === 'correct') {
+      updates.Correct_Option = value;
+    }
+
+    await sheets.upsertRowObj('Post_Pipeline', 'Post_ID', postId, updates);
+    return { reply: `✅ Saved *${field}* for \`${postId}\`${note}.` };
+  }
+
   if (cmd === '#submit_q') {
-    const postId = parts[1];
+    const postId = (parts[1] || '').toUpperCase();
     const qText = trimmed.replace(/^#submit_q\s+\S+\s*/i, '').trim();
     if (!postId || !qText) return { reply: '❌ Usage: `#submit_q <P-XX> <5 questions text>`' };
     await sheets.upsertRowObj('Post_Pipeline', 'Post_ID', postId, {
@@ -149,7 +221,7 @@ async function handlePollControlMessage({ remoteJid, senderJid, text, sheets, pe
   }
 
   if (cmd === '#submit_pkg') {
-    const postId = parts[1];
+    const postId = (parts[1] || '').toUpperCase();
     const body = trimmed.replace(/^#submit_pkg\s+\S+\s*/i, '').trim();
     const fields = body.split('|').map((s) => s.trim());
     if (!postId || fields.length < 8) {
@@ -184,6 +256,30 @@ async function handlePollControlMessage({ remoteJid, senderJid, text, sheets, pe
     return { reply: `📝 Logged manual analysis for *Day ${dayX}* (Theme: \`${theme}\`).` };
   }
 
+  if (cmd === '#reviewers') {
+    const logs = sheets.getTabRows('Review_Activity_Log');
+    if (!logs.length) return { reply: '📊 No review activity logged yet.' };
+    const byReviewer = {};
+    const revByGroup = {};
+    for (const r of logs) {
+      const rev = r.Reviewer || 'Unknown';
+      byReviewer[rev] = (byReviewer[rev] || 0) + 1;
+      if (String(r.Action || '').includes('REVISION')) {
+        const g = r.Group_Name || 'Unknown';
+        revByGroup[g] = (revByGroup[g] || 0) + 1;
+      }
+    }
+    const revLines = Object.entries(byReviewer)
+      .sort((a, b) => b[1] - a[1])
+      .map(([name, cnt]) => `• ${name}: ${cnt} action(s)`)
+      .join('\n');
+    const botLines = Object.entries(revByGroup)
+      .sort((a, b) => b[1] - a[1])
+      .map(([g, cnt]) => `• ${g}: ${cnt} revision loop(s)`)
+      .join('\n') || '• None yet';
+    return { reply: `📊 *Reviewer Activity & Stage Bottlenecks*\n\n*Active Reviewers:*\n${revLines}\n\n*Revision Loops by Group:*\n${botLines}` };
+  }
+
   if (cmd === '#calendar') {
     const scheduled = sheets
       .getTabRows('Post_Pipeline')
@@ -205,13 +301,13 @@ async function handlePollControlMessage({ remoteJid, senderJid, text, sheets, pe
   }
 
   if (cmd === '#preview') {
-    const post = sheets.getTabRows('Post_Pipeline').find((p) => p.Post_ID === parts[1]);
+    const post = sheets.getTabRows('Post_Pipeline').find((p) => p.Post_ID === (parts[1] || '').toUpperCase());
     if (!post) return { reply: `❌ Post \`${parts[1] || ''}\` not found.` };
     return { reply: renderPreview(post) };
   }
 
   if (cmd === '#save_quiz') {
-    const post = sheets.getTabRows('Post_Pipeline').find((p) => p.Post_ID === parts[1]);
+    const post = sheets.getTabRows('Post_Pipeline').find((p) => p.Post_ID === (parts[1] || '').toUpperCase());
     if (!post) return { reply: `❌ Post \`${parts[1] || ''}\` not found.` };
     const check = lintPostPackage(post);
     if (!check.valid) {
@@ -223,21 +319,21 @@ async function handlePollControlMessage({ remoteJid, senderJid, text, sheets, pe
   }
 
   if (cmd === '#promote') {
-    const postId = parts[1];
+    const postId = (parts[1] || '').toUpperCase();
     const targetDate = parts[2] || getTodayISTStr();
     const updated = await schedulePost(sheets, postId, targetDate);
     return { reply: `📅 Promoted \`${updated.Post_ID}\` from Spare to *Day ${updated.Day_X}* (${updated.Scheduled_Date}).` };
   }
 
   if (cmd === '#swap') {
-    const postId = parts[1];
+    const postId = (parts[1] || '').toUpperCase();
     const targetDate = parts[2] || getTodayISTStr();
     const updated = await schedulePost(sheets, postId, targetDate);
     return { reply: `🔄 Emergency swap complete: \`${updated.Post_ID}\` is now active for *Day ${updated.Day_X}* (${updated.Scheduled_Date}).` };
   }
 
   if (cmd === '#autopick') {
-    const postId = parts[1];
+    const postId = (parts[1] || '').toUpperCase();
     const flag = (parts[2] || '').toLowerCase() === 'on' ? 'TRUE' : 'FALSE';
     await sheets.upsertRowObj('Post_Pipeline', 'Post_ID', postId, { Auto_Pick: flag });
     return { reply: `⭐ \`${postId}\` Auto-Pick set to \`${flag}\`.` };
@@ -279,18 +375,20 @@ async function handlePollControlMessage({ remoteJid, senderJid, text, sheets, pe
     const dayList = parts[1]
       ? parts[1].split(',').map((s) => s.trim())
       : [...new Set(sheets.getTabRows('Quiz_Vote_Ledger').map((v) => v.Day_X).filter(Boolean))];
-    const { ranked, toughest } = buildWeeklyRankings(sheets, dayList);
+    const { ranked, toughest, pollsCount, maxScore } = buildWeeklyRankings(sheets, dayList);
     const outPath = path.join(__dirname, '..', 'data', 'Weekly_Quiz_Report.pdf');
     generateWeeklyPdf(outPath, {
-      title: 'Weekly Quiz Results',
-      subtitle: `Days: ${dayList.join(', ') || 'None'} | Top Cutoff: ${settings.TOP_SCORER_COUNT}`,
+      weekLabel: 'Weekly Leaderboard',
+      subtitle: `Days: ${dayList.join(', ') || 'None'} • VSC + Climate Within`,
+      pollsCount,
+      maxScore,
       rows: ranked,
       toughestLine: toughest ? `Day ${toughest.dayX} (${toughest.correctPct}% correct)` : 'N/A',
     });
     const topN = ranked.slice(0, Number(settings.TOP_SCORER_COUNT || 5));
-    const topMsg = topN.map((r) => `${r.rank}. ${r.name} — ${r.points} pts`).join('\n') || 'No participants yet.';
+    const topMsg = topN.map((r) => `${r.rank}. ${r.displayName} — ${r.points}/${maxScore}`).join('\n') || 'No participants yet.';
     return {
-      reply: `📄 *Sunday PDF Generated:* \`${outPath}\`\n\n*Top ${topN.length} Scorers (Confirm cutoff before sending):*\n${topMsg}`,
+      reply: `📄 *Sunday PDF Generated:* \`${outPath}\`\n\n*Top ${topN.length} Scorers:*\n${topMsg}`,
     };
   }
 
@@ -306,4 +404,4 @@ async function handlePollControlMessage({ remoteJid, senderJid, text, sheets, pe
   return { reply: `❓ Unknown command \`${cmd}\`. Type \`#help\`.` };
 }
 
-module.exports = { handlePollControlMessage };
+module.exports = { handlePollControlMessage, parseQuestionAndOptionsBlock, extractCorrectOptionFromAnswer };

@@ -254,6 +254,8 @@ const QUIZ_HELP = `📚 <b>Poll Preparation Menu</b>
 /q_preview — Preview post <i>(e.g. /q_preview P-01)</i>
 /q_contrib — Today's post selections &amp; duplicates
 /q_pending — Posts waiting for AI prep
+/q_reviewers — Reviewer activity &amp; bottleneck stats
+/q_set — Multi-line paste <i>(e.g. /q_set P-41 context|question|answer ...)</i>
 
 <b>⚙️ Actions &amp; Schedule</b>
 /q_save — Validate &amp; queue post <i>(e.g. /q_save P-01)</i>
@@ -819,6 +821,8 @@ async function handleCommand(chatId, rawText, threadId = null) {
       pdf: '#pdf',
       sync: '#sync',
       backup: '#backup',
+      set: '#set',
+      reviewers: '#reviewers',
     };
     const mapped = qAliasMap[cmd.slice(3)] || `#${cmd.slice(3)}`;
     return handleCommand(chatId, `/quiz ${mapped} ${args.join(' ')}`.trim(), threadId);

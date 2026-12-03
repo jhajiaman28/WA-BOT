@@ -511,6 +511,27 @@ async function startWhatsApp({ manual = false } = {}) {
           await db.saveSentMessage(msg.key, inner);
         }
 
+
+        if (inner.reactionMessage) {
+          if (state.settings.EMERGENCY_STOP !== 'TRUE') {
+            const rx = inner.reactionMessage;
+            const targetChat = rx.key?.remoteJid || msg.key.remoteJid;
+            const targetId = rx.key?.id;
+            const emoji = rx.text || '';
+            const reviewer = msg.pushName || db.getNameForLid(msg.key.participant) || 'Reviewer';
+            if (targetChat && targetId && emoji) {
+              await quiz.handlePipelineReaction?.({
+                chatJid: targetChat,
+                targetMsgId: targetId,
+                emoji,
+                reviewerName: reviewer,
+                sendPollAlert: (t) => telegram.sendTopicAlert('poll', t),
+              });
+            }
+          }
+          continue;
+        }
+
         if (inner.pollUpdateMessage) {
           if (state.settings.EMERGENCY_STOP === 'TRUE') continue;
           const pu = inner.pollUpdateMessage;
@@ -619,6 +640,19 @@ async function startWhatsApp({ manual = false } = {}) {
           if (isExplicitUnavail) continue;
         }
 
+
+        if (state.settings.EMERGENCY_STOP !== 'TRUE') {
+          const handledPipe = await quiz.handlePipelineMessage?.({
+            chatJid,
+            msgId: msg.key.id,
+            senderName: msg.pushName || db.getNameForLid(senderJid) || 'Team Member',
+            text,
+            quotedId,
+            sendPollAlert: (t) => telegram.sendTopicAlert('poll', t),
+          });
+          if (handledPipe) continue;
+        }
+
         const pollCtrlJid = quiz.getPollControlJid?.();
         const outreachCtrlJid = outreachMaster.getOutreachControlJid?.();
         if (chatJid === state.settings.CONTROL_GROUP_JID) {
@@ -685,6 +719,38 @@ async function startWhatsApp({ manual = false } = {}) {
               ).map((a) => a.name);
               {
                 await outreachMaster.handleAvailabilityVote({ voterJid, pushName: '', selectedOptions: pickedDays, sendGroupMentionText, sendNotice: (t) => telegram.sendTopicAlert('outreach', t) });
+              }
+            }
+            continue;
+          }
+
+
+          // Quiz Vote Update Backup
+          const quizPollUpd = await db.getQuizActivePoll(key.id);
+          if (quizPollUpd) {
+            const pollMsg = await db.getSentMessage(key);
+            const agg = getAggregateVotesInPollMessage({
+              message: pollMsg || buildFallbackPollMsg(quizPollUpd),
+              pollUpdates: update.pollUpdates,
+            });
+            for (const u of update.pollUpdates) {
+              const rawVoter = u.pollUpdateMessageKey?.fromMe
+                ? sock.user?.id
+                : (u.pollUpdateMessageKey?.participant || u.pollUpdateMessageKey?.remoteJid);
+              const voterJid = jidNormalizedUser(rawVoter);
+              const voterPhone = normalizePhone(voterJid);
+              const votedOption = agg.find((a) =>
+                a.voters.some((v) => v === voterJid || (voterPhone && normalizePhone(v) === voterPhone))
+              )?.name;
+              if (votedOption) {
+                const resolvedPhone = voterJid.includes('@lid') ? (db.getPhoneForLid(voterJid) || '') : voterJid;
+                await quiz.handleQuizVote({
+                  poll: quizPollUpd,
+                  voterJid,
+                  resolvedPhone,
+                  pushName: db.getNameForLid(voterJid) || '',
+                  selectedOptions: [votedOption],
+                });
               }
             }
             continue;
