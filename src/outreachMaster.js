@@ -748,6 +748,7 @@ async function assignCallsToSingleCaller({ callerQuery, count = null, sendGroupM
   }
 
   await google.rewriteTab(dashId, "Todays Calls", TODAY_HEADERS, rebuiltToday, 'USER_ENTERED');
+  await google.formatTodaysCallsTab(dashId, rebuiltToday).catch((e) => console.warn('[Format Todays Calls]', e.message));
   await google.rewriteTab(masterId, 'Master_Outreach', MASTER_HEADERS, masterRows);
 
   const callersJid = getCallersGroupJid();
@@ -990,6 +991,7 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice, targetDateOb
   }
 
   await google.rewriteTab(dashId, "Todays Calls", TODAY_HEADERS, todaysCallsRows, "USER_ENTERED");
+  await google.formatTodaysCallsTab(dashId, todaysCallsRows).catch((e) => console.warn('[Format Todays Calls]', e.message));
   await google.rewriteTab(masterId, 'Master_Outreach', MASTER_HEADERS, masterRows);
 
   const callersJid = getCallersGroupJid();
@@ -1064,6 +1066,7 @@ async function executeReassignment({ callerName, sendGroupMentionText, sendNotic
 
   if (idx > 0) {
     await google.rewriteTab(dashId, "Todays Calls", TODAY_HEADERS, normalizedToday, 'USER_ENTERED');
+    await google.formatTodaysCallsTab(dashId, normalizedToday).catch((e) => console.warn('[Format Todays Calls]', e.message));
     const mentions = [];
     const tags = [];
     for (const [name, cnt] of newlyAssigned.entries()) {
@@ -1172,6 +1175,7 @@ async function syncFormResponsesAndReport({ sendNotice, sendReport = false, send
   }
   if (todaysUpdated > 0) {
     await google.rewriteTab(dashId, "Todays Calls", TODAY_HEADERS, normalizedToday, 'USER_ENTERED');
+    await google.formatTodaysCallsTab(dashId, normalizedToday).catch((e) => console.warn('[Format Todays Calls]', e.message));
   }
 
   // Sync Call_History_Feed (powers My_Calls_Log filter) and Leaderboard & Attendance on Dashboard

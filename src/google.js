@@ -206,6 +206,230 @@ async function formatTrackerSheet(spreadsheetId) {
   if (requests.length) await sheets.spreadsheets.batchUpdate({ spreadsheetId, requestBody: { requests } });
 }
 
+
+async function formatTodaysCallsTab(spreadsheetId, dataRows = [], tabName = 'Todays Calls') {
+  const sheets = initSheetsClient();
+  const meta = await sheets.spreadsheets.get({ spreadsheetId, fields: 'sheets.properties' });
+  const sheet = (meta.data.sheets || []).find((s) => s.properties.title === tabName);
+  if (!sheet) return;
+  const sheetId = sheet.properties.sheetId;
+  const totalGridRows = Math.max(sheet.properties.gridProperties?.rowCount || 200, dataRows.length + 20);
+  const colCount = 8; // A:H
+  const filledCount = dataRows.length;
+
+  const white = { red: 1, green: 1, blue: 1 };
+  const mint = { red: 0.95, green: 0.99, blue: 0.97 };
+  const teal = { red: 0.04, green: 0.42, blue: 0.33 };
+  const borderCol = { red: 0.82, green: 0.84, blue: 0.86 };
+  const darkText = { red: 0.12, green: 0.16, blue: 0.22 };
+  const mutedText = { red: 0.35, green: 0.40, blue: 0.47 };
+  const linkBlue = { red: 0.10, green: 0.45, blue: 0.91 };
+  const amberBg = { red: 1.0, green: 0.95, blue: 0.78 };
+  const amberTxt = { red: 0.57, green: 0.25, blue: 0.05 };
+  const greenBg = { red: 0.86, green: 0.99, blue: 0.91 };
+  const greenTxt = { red: 0.09, green: 0.40, blue: 0.20 };
+  const thinBorder = { style: 'SOLID', width: 1, color: borderCol };
+  const noBorder = { style: 'NONE' };
+
+  const requests = [
+    // Freeze header row
+    {
+      updateSheetProperties: {
+        properties: { sheetId, gridProperties: { frozenRowCount: 1 } },
+        fields: 'gridProperties.frozenRowCount',
+      },
+    },
+    // Header row formatting (Row 1, A1:H1)
+    {
+      repeatCell: {
+        range: { sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: colCount },
+        cell: {
+          userEnteredFormat: {
+            backgroundColor: teal,
+            horizontalAlignment: 'CENTER',
+            verticalAlignment: 'MIDDLE',
+            wrapStrategy: 'WRAP',
+            textFormat: { bold: true, fontSize: 10, foregroundColor: white },
+          },
+        },
+        fields: 'userEnteredFormat(backgroundColor,horizontalAlignment,verticalAlignment,wrapStrategy,textFormat)',
+      },
+    },
+    {
+      updateDimensionProperties: {
+        range: { sheetId, dimension: 'ROWS', startIndex: 0, endIndex: 1 },
+        properties: { pixelSize: 36 },
+        fields: 'pixelSize',
+      },
+    },
+    // Reset ALL rows below header (A2:H{totalGridRows}) -> removes all formatting & dropdowns from empty rows
+    {
+      repeatCell: {
+        range: { sheetId, startRowIndex: 1, endRowIndex: totalGridRows, startColumnIndex: 0, endColumnIndex: colCount },
+        cell: {
+          userEnteredFormat: {
+            backgroundColor: white,
+            horizontalAlignment: 'LEFT',
+            verticalAlignment: 'MIDDLE',
+            wrapStrategy: 'CLIP',
+            textFormat: { bold: false, underline: false, fontSize: 10, foregroundColor: darkText },
+          },
+        },
+        fields: 'userEnteredFormat(backgroundColor,horizontalAlignment,verticalAlignment,wrapStrategy,textFormat)',
+      },
+    },
+    {
+      updateBorders: {
+        range: { sheetId, startRowIndex: 1, endRowIndex: totalGridRows, startColumnIndex: 0, endColumnIndex: colCount },
+        top: noBorder, bottom: noBorder, left: noBorder, right: noBorder,
+        innerHorizontal: noBorder, innerVertical: noBorder,
+      },
+    },
+    {
+      setDataValidation: {
+        range: { sheetId, startRowIndex: 1, endRowIndex: totalGridRows, startColumnIndex: 0, endColumnIndex: colCount },
+        rule: null,
+      },
+    },
+    {
+      updateDimensionProperties: {
+        range: { sheetId, dimension: 'ROWS', startIndex: 1, endIndex: totalGridRows },
+        properties: { pixelSize: 21 },
+        fields: 'pixelSize',
+      },
+    },
+  ];
+
+  // Clean mobile-friendly column widths (A:H)
+  const widths = [105, 52, 185, 112, 145, 165, 92, 118];
+  widths.forEach((px, idx) => {
+    requests.push({
+      updateDimensionProperties: {
+        range: { sheetId, dimension: 'COLUMNS', startIndex: idx, endIndex: idx + 1 },
+        properties: { pixelSize: px },
+        fields: 'pixelSize',
+      },
+    });
+  });
+
+  // Apply formatting ONLY to filled data rows (Row 2 .. Row 1 + filledCount)
+  if (filledCount > 0) {
+    const endRow = 1 + filledCount;
+    requests.push(
+      {
+        updateDimensionProperties: {
+          range: { sheetId, dimension: 'ROWS', startIndex: 1, endIndex: endRow },
+          properties: { pixelSize: 32 },
+          fields: 'pixelSize',
+        },
+      },
+      {
+        updateBorders: {
+          range: { sheetId, startRowIndex: 1, endRowIndex: endRow, startColumnIndex: 0, endColumnIndex: colCount },
+          top: thinBorder, bottom: thinBorder, left: thinBorder, right: thinBorder,
+          innerHorizontal: thinBorder, innerVertical: thinBorder,
+        },
+      },
+      {
+        repeatCell: {
+          range: { sheetId, startRowIndex: 1, endRowIndex: endRow, startColumnIndex: 0, endColumnIndex: colCount },
+          cell: { userEnteredFormat: { verticalAlignment: 'MIDDLE', wrapStrategy: 'WRAP' } },
+          fields: 'userEnteredFormat(verticalAlignment,wrapStrategy)',
+        },
+      },
+      // Col A (Caller): bold centered
+      {
+        repeatCell: {
+          range: { sheetId, startRowIndex: 1, endRowIndex: endRow, startColumnIndex: 0, endColumnIndex: 1 },
+          cell: { userEnteredFormat: { horizontalAlignment: 'CENTER', textFormat: { bold: true, foregroundColor: darkText } } },
+          fields: 'userEnteredFormat(horizontalAlignment,textFormat)',
+        },
+      },
+      // Col B (S. No.) & Col D (Phone): centered
+      {
+        repeatCell: {
+          range: { sheetId, startRowIndex: 1, endRowIndex: endRow, startColumnIndex: 1, endColumnIndex: 2 },
+          cell: { userEnteredFormat: { horizontalAlignment: 'CENTER' } },
+          fields: 'userEnteredFormat.horizontalAlignment',
+        },
+      },
+      {
+        repeatCell: {
+          range: { sheetId, startRowIndex: 1, endRowIndex: endRow, startColumnIndex: 3, endColumnIndex: 4 },
+          cell: { userEnteredFormat: { horizontalAlignment: 'CENTER' } },
+          fields: 'userEnteredFormat.horizontalAlignment',
+        },
+      },
+      // Col F (Role / College): muted text
+      {
+        repeatCell: {
+          range: { sheetId, startRowIndex: 1, endRowIndex: endRow, startColumnIndex: 5, endColumnIndex: 6 },
+          cell: { userEnteredFormat: { textFormat: { foregroundColor: mutedText } } },
+          fields: 'userEnteredFormat.textFormat.foregroundColor',
+        },
+      },
+      // Col G (Response): centered blue link (NO validation!)
+      {
+        repeatCell: {
+          range: { sheetId, startRowIndex: 1, endRowIndex: endRow, startColumnIndex: 6, endColumnIndex: 7 },
+          cell: {
+            userEnteredFormat: {
+              horizontalAlignment: 'CENTER',
+              textFormat: { bold: true, underline: true, foregroundColor: linkBlue },
+            },
+          },
+          fields: 'userEnteredFormat(horizontalAlignment,textFormat)',
+        },
+      },
+      // Col H (Status): chip dropdown ONLY on filled rows
+      {
+        setDataValidation: {
+          range: { sheetId, startRowIndex: 1, endRowIndex: endRow, startColumnIndex: 7, endColumnIndex: 8 },
+          rule: {
+            condition: {
+              type: 'ONE_OF_LIST',
+              values: [{ userEnteredValue: '⏳ Pending' }, { userEnteredValue: '✅ Done' }],
+            },
+            showCustomUi: true,
+            strict: false,
+          },
+        },
+      }
+    );
+
+    // Zebra striping on A:G + status pill colors on H per filled row
+    dataRows.forEach((row, i) => {
+      const rIdx = 1 + i;
+      const isEven = i % 2 === 1;
+      if (isEven) {
+        requests.push({
+          repeatCell: {
+            range: { sheetId, startRowIndex: rIdx, endRowIndex: rIdx + 1, startColumnIndex: 0, endColumnIndex: 7 },
+            cell: { userEnteredFormat: { backgroundColor: mint } },
+            fields: 'userEnteredFormat.backgroundColor',
+          },
+        });
+      }
+      const isDone = String(row?.[7] || '').includes('Done');
+      requests.push({
+        repeatCell: {
+          range: { sheetId, startRowIndex: rIdx, endRowIndex: rIdx + 1, startColumnIndex: 7, endColumnIndex: 8 },
+          cell: {
+            userEnteredFormat: {
+              backgroundColor: isDone ? greenBg : amberBg,
+              horizontalAlignment: 'CENTER',
+              textFormat: { bold: true, foregroundColor: isDone ? greenTxt : amberTxt },
+            },
+          },
+          fields: 'userEnteredFormat(backgroundColor,horizontalAlignment,textFormat)',
+        },
+      });
+    });
+  }
+
+  await sheets.spreadsheets.batchUpdate({ spreadsheetId, requestBody: { requests } });
+}
+
 module.exports = {
   colIndexToLetter,
   getRows,
@@ -220,6 +444,7 @@ module.exports = {
   rewriteTab,
   renameSpreadsheetIfUntitled,
   formatTrackerSheet,
+  formatTodaysCallsTab,
   getRetryCount: () => retryQueue.length,
 };
 
