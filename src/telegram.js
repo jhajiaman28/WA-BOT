@@ -526,6 +526,10 @@ async function handleOutreachSubcommand(chatId, args, threadId) {
 
   if (sub === 'assign') {
     const arg = (rest[0] || '').toLowerCase();
+    // If a caller name is passed (e.g. "/o_assign Amit 5"), route to /o_give instead of wiping Todays Calls
+    if (arg && !['today', 'tomorrow', 'tom'].includes(arg)) {
+      return handleOutreachSubcommand(chatId, ['give', ...rest], threadId);
+    }
     const isTomorrow = arg === 'tomorrow' || arg === 'tom';
     const targetDateObj = isTomorrow ? new Date(require('./config').getISTNow().getTime() + 86400000) : null;
     const label = isTomorrow ? 'Tomorrow' : 'Today';
