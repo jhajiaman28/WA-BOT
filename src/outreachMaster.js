@@ -987,7 +987,7 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice, targetDateOb
   }
 
   if (!eligible.length) {
-    if (sendNotice) await sendNotice(`No eligible contacts found${focusMode === 'sole' ? ` for focus "${focusRaw}"` : ''}.`);
+    if (sendNotice) await sendNotice(focusMode === 'sole' ? `All eligible contacts for "${focusRaw}" are done! Tell me the next event or run /o_focus sole <Next Event>.` : 'No eligible contacts found.');
     return;
   }
 
@@ -1244,17 +1244,38 @@ async function syncFormResponsesAndReport({ sendNotice, sendReport = false, send
     updated++;
   }
 
+  const heldPhones = new Set(
+    masterRows.filter((r) => isHeldContact(r[15] || '')).map((r) => last10(r[2] || '')).filter(Boolean)
+  );
   let todaysUpdated = 0;
-  const normalizedToday = todaysRows.map((t) => Array.from({ length: 8 }, (_, k) => (t[k] || '').trim()));
-  for (const t of normalizedToday) {
+  let heldRemoved = 0;
+  const keptToday = [];
+  for (const rawT of todaysRows) {
+    const t = Array.from({ length: 8 }, (_, k) => (rawT[k] || '').trim());
     const p10 = last10(t[3] || '');
+    const isDone = (t[7] || '').includes('Done');
+    if (!isDone && heldPhones.has(p10)) {
+      heldRemoved++;
+      todaysUpdated++;
+      continue;
+    }
     t[3] = formatDialablePhone(t[3]);
     t[6] = buildResponseLinkFormula({ caller: t[0], name: t[2], phone: t[3], event: t[4] });
-    if (todayLoggedPhones.has(p10) && !(t[7] || '').includes('Done')) {
+    if (todayLoggedPhones.has(p10) && !isDone) {
       t[7] = '✅ Done';
       todaysUpdated++;
     }
+    keptToday.push(t);
   }
+  if (heldRemoved > 0) {
+    const seqMap = new Map();
+    for (const t of keptToday) {
+      const n = (seqMap.get(t[0]) || 0) + 1;
+      seqMap.set(t[0], n);
+      t[1] = String(n);
+    }
+  }
+  const normalizedToday = keptToday;
 
   if (updated > 0) {
     await google.rewriteTab(masterId, 'Master_Outreach', MASTER_HEADERS, masterRows);
@@ -1262,6 +1283,7 @@ async function syncFormResponsesAndReport({ sendNotice, sendReport = false, send
   if (todaysUpdated > 0) {
     await google.rewriteTab(dashId, "Todays Calls", TODAY_HEADERS, normalizedToday, 'USER_ENTERED');
     await google.formatTodaysCallsTab(dashId, normalizedToday).catch((e) => console.warn('[Format Todays Calls]', e.message));
+    callsPageCache.fetchedAt = 0;
   }
 
   // Sync Call_History_Feed (powers My_Calls_Log filter) and Leaderboard & Attendance on Dashboard
@@ -1706,6 +1728,7 @@ async function formatDashboardNow() {
 
 
 let callsPageCache = { rows: [], fetchedAt: 0 };
+let lastOnDemandSyncAt = 0;
 
 function escHtml(s = '') {
   return String(s || '')
@@ -1718,6 +1741,10 @@ function escHtml(s = '') {
 async function renderTodaysCallsHtml({ selectedCaller = '', forceRefresh = false } = {}) {
   const dashId = getDashboardSheetId();
   const nowMs = Date.now();
+  if (forceRefresh && nowMs - lastOnDemandSyncAt > 20000) {
+    lastOnDemandSyncAt = nowMs;
+    await syncFormResponsesAndReport({ sendNotice: null, sendReport: false }).catch(() => {});
+  }
   if (forceRefresh || nowMs - callsPageCache.fetchedAt > 15000) {
     const raw = await google.getRows(dashId, 'Todays Calls!A2:H').catch(() => []);
     callsPageCache = { rows: raw, fetchedAt: nowMs };
@@ -1879,12 +1906,124 @@ async function setContactsHold({ query = '', hold = true }) {
     return { ok: true, message: hold ? `No unreviewed contacts matched "${q}" to hold.` : `No held (⏸️) contacts matched "${q}" to unhold.` };
   }
   await google.rewriteTab(masterId, 'Master_Outreach', MASTER_HEADERS, masterRows);
+
+  let removedFromToday = 0;
+  if (hold) {
+    const heldSet = new Set(
+      masterRows.filter((r) => isHeldContact(r[15] || '')).map((r) => last10(r[2] || '')).filter(Boolean)
+    );
+    const dashId = getDashboardSheetId();
+    const todaysRowsRaw = await google.getRows(dashId, 'Todays Calls!A2:H').catch(() => []);
+    const kept = [];
+    for (const rawT of todaysRowsRaw) {
+      const t = Array.from({ length: 8 }, (_, k) => (rawT[k] || '').trim());
+      const p10 = last10(t[3] || '');
+      if (!(t[7] || '').includes('Done') && heldSet.has(p10)) {
+        removedFromToday++;
+        continue;
+      }
+      t[3] = formatDialablePhone(t[3]);
+      t[6] = buildResponseLinkFormula({ caller: t[0], name: t[2], phone: t[3], event: t[4] });
+      kept.push(t);
+    }
+    if (removedFromToday > 0) {
+      const seqMap = new Map();
+      for (const t of kept) {
+        const n = (seqMap.get(t[0]) || 0) + 1;
+        seqMap.set(t[0], n);
+        t[1] = String(n);
+      }
+      await google.rewriteTab(dashId, 'Todays Calls', TODAY_HEADERS, kept, 'USER_ENTERED');
+      await google.formatTodaysCallsTab(dashId, kept).catch((e) => console.warn('[Format Todays Calls]', e.message));
+      callsPageCache.fetchedAt = 0;
+    }
+  }
+
   return {
     ok: true,
     message: hold
-      ? `Placed ${changed} contact(s) matching "${q}" on HOLD (⏸️). No caller will be assigned until unheld.`
+      ? `Placed ${changed} contact(s) matching "${q}" on HOLD (⏸️)${removedFromToday ? ` and removed ${removedFromToday} pending row(s) from Today's Calls` : ''}.`
       : `Released ${changed} held contact(s) matching "${q}" back into the calling queue.`,
   };
+}
+
+
+async function removeAssignedCalls({ callersQuery = '', selector = 'all', removeAll = false, sendNotice = null }) {
+  return withTodaysCallsLock(async () => {
+    const masterId = getOutreachSheetId();
+    const dashId = getDashboardSheetId();
+    const [masterRowsRaw, todaysRowsRaw] = await Promise.all([
+      google.getRows(masterId, 'Master_Outreach!A2:P').catch(() => []),
+      google.getRows(dashId, 'Todays Calls!A2:H').catch(() => []),
+    ]);
+
+    if (!todaysRowsRaw.length) {
+      if (sendNotice) await sendNotice("Todays Calls is already empty.");
+      return 0;
+    }
+
+    const callerTerms = removeAll
+      ? []
+      : String(callersQuery || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    const isAllSel = removeAll || !selector || String(selector).toLowerCase() === 'all';
+    const targetSnos = isAllSel
+      ? null
+      : new Set(String(selector).split(',').map((s) => String(Number(s.trim()))).filter((s) => s !== 'NaN' && Number(s) > 0));
+
+    const masterRows = masterRowsRaw.map((row) => Array.from({ length: 16 }, (_, idx) => (row[idx] || '').trim()));
+    const kept = [];
+    const removedPhones = new Set();
+    let removedCount = 0;
+
+    for (const rawT of todaysRowsRaw) {
+      const t = Array.from({ length: 8 }, (_, k) => (rawT[k] || '').trim());
+      const cName = t[0].toLowerCase();
+      const isDone = (t[7] || '').includes('Done');
+      const matchesCaller = removeAll || callerTerms.some((q) => cName === q || cName.includes(q));
+      const matchesSno = isAllSel || (targetSnos && targetSnos.has(t[1]));
+
+      if (!isDone && matchesCaller && matchesSno) {
+        const p10 = last10(t[3]);
+        if (p10) removedPhones.add(p10);
+        removedCount++;
+        continue;
+      }
+      t[3] = formatDialablePhone(t[3]);
+      t[6] = buildResponseLinkFormula({ caller: t[0], name: t[2], phone: t[3], event: t[4] });
+      kept.push(t);
+    }
+
+    if (!removedCount) {
+      if (sendNotice) await sendNotice('No matching pending calls found to remove.');
+      return 0;
+    }
+
+    // Re-number S.No. per caller
+    const seqMap = new Map();
+    for (const t of kept) {
+      const n = (seqMap.get(t[0]) || 0) + 1;
+      seqMap.set(t[0], n);
+      t[1] = String(n);
+    }
+
+    // Release Assigned_Caller on Master_Outreach for removed Not Called rows
+    for (const r of masterRows) {
+      const p10 = last10(r[2]);
+      if (removedPhones.has(p10) && (!r[10] || r[10] === 'Not Called')) {
+        r[9] = '';
+      }
+    }
+
+    await google.rewriteTab(dashId, 'Todays Calls', TODAY_HEADERS, kept, 'USER_ENTERED');
+    await google.formatTodaysCallsTab(dashId, kept).catch((e) => console.warn('[Format Todays Calls]', e.message));
+    await google.rewriteTab(masterId, 'Master_Outreach', MASTER_HEADERS, masterRows);
+    callsPageCache.fetchedAt = 0;
+
+    if (sendNotice) {
+      await sendNotice(`Removed ${removedCount} pending call(s) from Today's Calls (${kept.length} remaining).`);
+    }
+    return removedCount;
+  });
 }
 
 module.exports = {
@@ -1903,6 +2042,7 @@ module.exports = {
   swapCallerCalls,
   setCallerPriorityEvents,
   setContactsHold,
+  removeAssignedCalls,
   formatDashboardNow,
   renderTodaysCallsHtml,
   buildUnavailableProposal,

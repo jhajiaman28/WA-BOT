@@ -273,11 +273,11 @@ function setupCrons() {
     memberTracker.syncOfflineChanges(wa.getSock()).catch(() => {});
   }, 1800000);
 
-  // Sync Outreach Google Form responses every 5 minutes so Todays Calls Status updates promptly
+  // Sync Outreach Google Form responses every 2 minutes so Todays Calls Status updates promptly
   setInterval(() => {
     if (state.settings.EMERGENCY_STOP === 'TRUE') return;
     outreachMaster.syncFormResponsesAndReport({ sendNotice: null, sendReport: false }).catch(() => {});
-  }, 300000);
+  }, 120000);
 
   setInterval(() => {
     if (state.settings.EMERGENCY_STOP === 'TRUE') return;

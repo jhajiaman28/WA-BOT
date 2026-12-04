@@ -291,6 +291,8 @@ const OUTREACH_HELP = `📞 <b>Outreach &amp; Callers Menu</b>
 
 <b>📑 Sync, Reports &amp; PDF Export</b>
 /o_sync — Sync Master Outreach Sheet
+/o_resync — Sync Form responses silently (no report)
+/o_rm — Remove calls <i>(e.g. /o_rm Amit 2,3 | /o_rm Amit, Diksha | /o_rm all)</i>
 /o_report — Sync Form &amp; view daily report
 /o_export — Download Interested PDF <i>(or /o_export recall [event])</i>
 /o_forward — Auto-forward 9:45 PM report <i>(e.g. /o_forward 98XXXXXXXX)</i>
@@ -517,6 +519,50 @@ async function handleOutreachSubcommand(chatId, args, threadId) {
     if (!query) return reply(`Usage: <code>/o_${sub} &lt;Name | Phone | Event/College Keyword&gt;</code>`);
     const res = await outreachMaster.setContactsHold({ query, hold: sub === 'hold' });
     return reply(esc(res.message));
+  }
+
+  if (sub === 'resync' || sub === 'refresh') {
+    const prog = await reply('Syncing Form responses silently...');
+    await outreachMaster.syncFormResponsesAndReport({
+      sendNotice: (m) => (prog?.result?.message_id ? editText(chatId, prog.result.message_id, esc(m)) : reply(esc(m))),
+      sendReport: false,
+    });
+    return;
+  }
+
+  if (sub === 'rm' || sub === 'remove') {
+    const raw = rest.join(' ').trim();
+    if (!raw) {
+      return reply(
+        'Usage:\n' +
+        '• <code>/o_rm Amit 2,3,4</code> (remove specific S.No.s)\n' +
+        '• <code>/o_rm Amit, Diksha</code> (remove all pending for callers)\n' +
+        '• <code>/o_rm all</code> (clear all pending calls today)'
+      );
+    }
+    if (raw.toLowerCase() === 'all') {
+      return registerConfirm(
+        chatId,
+        'Confirm removing <b>ALL pending calls</b> from Today\'s Calls?',
+        async () => {
+          await outreachMaster.removeAssignedCalls({ removeAll: true, sendNotice: (m) => reply(esc(m)) });
+        },
+        threadId
+      );
+    }
+    const normalized = raw.replace(/\s*,\s*/g, ',');
+    const tokens = normalized.split(/\s+/).filter(Boolean);
+    const lastTok = tokens[tokens.length - 1] || '';
+    const hasNums = tokens.length >= 2 && /^\d+(?:,\d+)*$/.test(lastTok);
+    const selector = hasNums ? lastTok : 'all';
+    const callersQuery = (hasNums ? tokens.slice(0, -1) : tokens).join(' ').trim();
+    await outreachMaster.removeAssignedCalls({
+      callersQuery,
+      selector,
+      removeAll: false,
+      sendNotice: (m) => reply(esc(m)),
+    });
+    return;
   }
 
   if (sub === 'format') {
