@@ -275,20 +275,35 @@ async function setCallerLeave({ name, days = 0 }) {
   return { ok: true, until, message: `Marked ${name} unavailable until ${until} (${days} day(s)).` };
 }
 
+const MEDICOS_BATCH_REGEX = /\b(gsvm|medicos?|q2|r2|s2|p2|t2|u2|v2|mbbs)\b/i;
+
 function getRestrictedKeywords() {
   const raw = state.settings.OUTREACH_RESTRICTED_EVENTS || 'U2, Medicos, Sunday Ragging, Utsarg';
   return raw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
 }
 
+function isMedicosBatchContact(row) {
+  const fullText = `${row[1] || ''} ${row[3] || ''} ${row[4] || ''} ${row[5] || ''} ${row[7] || ''} ${row[8] || ''}`;
+  return MEDICOS_BATCH_REGEX.test(fullText);
+}
+
 function isRestrictedContact(row) {
-  const hay = `${row[3] || ''} ${row[4] || ''} ${row[5] || ''}`.toLowerCase();
+  if (isMedicosBatchContact(row)) return true;
+  const hay = `${row[1] || ''} ${row[3] || ''} ${row[4] || ''} ${row[5] || ''} ${row[7] || ''} ${row[8] || ''}`.toLowerCase();
   return getRestrictedKeywords().some((k) => hay.includes(k));
 }
 
+function callerHasMedicosAccess(caller) {
+  const allowed = (caller.allowedEvents || []).join(' ').toLowerCase();
+  return /\b(medicos?|gsvm|u2|utsarg)\b/i.test(allowed);
+}
+
 function callerMatchesPriorityEvent(caller, row) {
-  const hay = `${row[3] || ''} ${row[4] || ''} ${row[5] || ''}`.toLowerCase();
   const allowed = (caller.allowedEvents || []).filter(Boolean);
-  return allowed.length > 0 && allowed.some((k) => hay.includes(k));
+  if (!allowed.length) return false;
+  if (isMedicosBatchContact(row) && callerHasMedicosAccess(caller)) return true;
+  const hay = `${row[1] || ''} ${row[3] || ''} ${row[4] || ''} ${row[5] || ''} ${row[7] || ''} ${row[8] || ''}`.toLowerCase();
+  return allowed.some((k) => hay.includes(k));
 }
 
 function callerCanTakeContact(caller, row) {
@@ -296,6 +311,51 @@ function callerCanTakeContact(caller, row) {
     return callerMatchesPriorityEvent(caller, row);
   }
   return true;
+}
+
+function isHeldContact(reviewStr = '') {
+  const s = String(reviewStr || '');
+  return s.includes('⏸') || /\b(hold|lock)\b/i.test(s);
+}
+
+function statusRank(s = '') {
+  const v = String(s || '').trim().toLowerCase();
+  if (!v || v === 'not called') return 0;
+  if (v.includes('completed') || v === 'called') return 4;
+  if (v.includes('callback') || v.includes('follow')) return 3;
+  if (v.includes('not answered') || v.includes('busy') || v.includes('switched off') || v.includes('no answer')) return 2;
+  return 1;
+}
+
+function responseRank(r = '') {
+  const v = String(r || '').trim().toLowerCase();
+  if (!v) return 0;
+  if (v.includes('highly positive')) return 6;
+  if (v.includes('positive')) return 5;
+  if (v.includes('valid')) return 4;
+  if (v.includes('neutral') || v.includes('busy')) return 3;
+  if (v.includes('no clear')) return 2;
+  if (v.includes('not interested') || v.includes('negative') || v.includes('not answered')) return 1;
+  return 2;
+}
+
+function pickBestStatus(oldVal, newVal) {
+  return statusRank(newVal) >= statusRank(oldVal) ? (newVal || oldVal) : oldVal;
+}
+
+function pickBestResponse(oldVal, newVal) {
+  return responseRank(newVal) >= responseRank(oldVal) ? (newVal || oldVal) : oldVal;
+}
+
+function mergeInterests(oldVal = '', newVal = '') {
+  const parts = `${oldVal},${newVal}`.split(',').map((s) => s.trim()).filter(Boolean);
+  const seen = new Set();
+  const out = [];
+  for (const p of parts) {
+    const k = p.toLowerCase();
+    if (!seen.has(k)) { seen.add(k); out.push(p); }
+  }
+  return out.join(', ');
 }
 
 async function setEventFocus({ mode = 'clear', keyword = '', targetDate = '' }) {
@@ -709,7 +769,7 @@ async function _assignCallsToSingleCallerImpl({ callerQuery, count = null, sendG
     if (r[6].toLowerCase() === 'exited' || !p10 || alreadyPhones.has(p10)) continue;
     const status = r[10] || 'Not Called';
     const review = r[15] || '';
-    if (review.includes('✅') || review.includes('❌') || review.includes('❓')) continue;
+    if (review.includes('✅') || review.includes('❌') || review.includes('❓') || isHeldContact(review)) continue;
     const nextNum = parseDateComparable(r[13] || '');
     const isAdminRecall = review.includes('🔁') && (nextNum === null || nextNum <= todayNum);
     const isNew = status === 'Not Called';
@@ -910,7 +970,7 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice, targetDateOb
     const status = r[10] || 'Not Called';
     const review = r[15] || '';
     // Hard blocks from Admin_Review
-    if (review.includes('✅') || review.includes('❌') || review.includes('❓')) continue;
+    if (review.includes('✅') || review.includes('❌') || review.includes('❓') || isHeldContact(review)) continue;
 
     const nextNum = parseDateComparable(r[13] || '');
     const isAdminRecall = review.includes('🔁') && (nextNum === null || nextNum <= todayNum);
@@ -1132,16 +1192,20 @@ async function syncFormResponsesAndReport({ sendNotice, sendReport = false, send
     dupCounts.set(key, (dupCounts.get(key) || 0) + 1);
     const callDate = (f[9] || '').trim() || String(f[0] || '').trim().split(/\s+/)[0] || todayStr;
     if (isSameCalendarDate(f[0], todayStr) || isSameCalendarDate(f[9], todayStr)) todayLoggedPhones.add(p10);
+    const prevSub = latestMap.get(p10);
+    const curStatus = (f[5] || '').trim();
+    const curResp = (f[6] || '').trim();
+    const curInt = (f[7] || '').trim();
     latestMap.set(p10, {
       timestamp: (f[0] || '').trim(),
       callDate,
-      caller: (f[1] || '').trim(),
-      name: (f[2] || '').trim(),
+      caller: (f[1] || '').trim() || prevSub?.caller || '',
+      name: (f[2] || '').trim() || prevSub?.name || '',
       phone: p10,
-      event: (f[4] || '').trim(),
-      status: (f[5] || '').trim(),
-      response: (f[6] || '').trim(),
-      interest: (f[7] || '').trim(),
+      event: (f[4] || '').trim() || prevSub?.event || '',
+      status: prevSub ? pickBestStatus(prevSub.status, curStatus) : curStatus,
+      response: prevSub ? pickBestResponse(prevSub.response, curResp) : curResp,
+      interest: prevSub ? mergeInterests(prevSub.interest, curInt) : curInt,
       notes: (f[8] || '').trim(),
     });
   }
@@ -1164,9 +1228,9 @@ async function syncFormResponsesAndReport({ sendNotice, sendReport = false, send
     }
 
     if (sub.caller) r[9] = sub.caller;
-    if (sub.status) r[10] = sub.status;
-    if (sub.response) r[11] = sub.response;
-    if (sub.interest) r[12] = sub.interest;
+    if (sub.status) r[10] = pickBestStatus(r[10], sub.status);
+    if (sub.response) r[11] = pickBestResponse(r[11], sub.response);
+    if (sub.interest) r[12] = mergeInterests(r[12], sub.interest);
 
     // Preserve concise multi-call history without duplicates
     const histEntry = `[${sub.callDate}] ${sub.status || 'Called'}${sub.response ? ` (${sub.response})` : ''}${sub.notes ? `: ${sub.notes}` : ''}`;
@@ -1514,17 +1578,19 @@ async function swapCallerCalls({ callerQuery, selector = 'all', targetCallerQuer
 
     const todayRows = todaysRowsRaw.map((r) => Array.from({ length: 8 }, (_, k) => (r[k] || '').trim()));
     const isAll = !selector || String(selector).toLowerCase() === 'all';
-    const targetSno = isAll ? null : String(Number(selector));
+    const targetSnos = isAll
+      ? null
+      : new Set(String(selector).split(',').map((s) => String(Number(s.trim()))).filter((s) => s !== 'NaN' && Number(s) > 0));
 
     const matchIndices = [];
     todayRows.forEach((r, idx) => {
       if (r[0].toLowerCase() !== caller.name.toLowerCase()) return;
       if ((r[7] || '').includes('Done')) return;
-      if (isAll || r[1] === targetSno) matchIndices.push(idx);
+      if (isAll || (targetSnos && targetSnos.has(r[1]))) matchIndices.push(idx);
     });
 
     if (!matchIndices.length) {
-      if (sendNotice) await sendNotice(`No matching pending call(s) found for ${caller.name}${isAll ? '' : ` (S.No. ${targetSno})`}.`);
+      if (sendNotice) await sendNotice(`No matching pending call(s) found for ${caller.name}${isAll ? '' : ` (S.No. ${[...(targetSnos || [])].join(', ')})`}.`);
       return 0;
     }
 
@@ -1577,7 +1643,7 @@ async function swapCallerCalls({ callerQuery, selector = 'all', targetCallerQuer
       if (r[6].toLowerCase() === 'exited' || !p10 || excludedPhones.has(p10)) continue;
       const status = r[10] || 'Not Called';
       const review = r[15] || '';
-      if (review.includes('✅') || review.includes('❌') || review.includes('❓')) continue;
+      if (review.includes('✅') || review.includes('❌') || review.includes('❓') || isHeldContact(review)) continue;
       const nextNum = parseDateComparable(r[13] || '');
       const isAdminRecall = review.includes('🔁') && (nextNum === null || nextNum <= todayNum);
       if (status !== 'Not Called' && !isAdminRecall) continue;
@@ -1782,6 +1848,45 @@ async function renderTodaysCallsHtml({ selectedCaller = '', forceRefresh = false
 </html>`;
 }
 
+
+async function setContactsHold({ query = '', hold = true }) {
+  const q = String(query || '').trim();
+  if (!q) return { ok: false, message: `Provide a contact name, 10-digit phone, or event/college keyword (e.g. GSVM).` };
+  const masterId = getOutreachSheetId();
+  const masterRowsRaw = await google.getRows(masterId, 'Master_Outreach!A2:P').catch(() => []);
+  const masterRows = masterRowsRaw.map((row) => Array.from({ length: 16 }, (_, idx) => (row[idx] || '').trim()));
+  const qLow = q.toLowerCase();
+  const q10 = last10(q);
+
+  let changed = 0;
+  for (const r of masterRows) {
+    if (r[6].toLowerCase() === 'exited') continue;
+    const hay = `${r[1]} ${r[2]} ${r[3]} ${r[4]} ${r[5]} ${r[7]} ${r[8]}`.toLowerCase();
+    const matched = (q10 && last10(r[2]) === q10) || hay.includes(qLow);
+    if (!matched) continue;
+    if (hold) {
+      if (!r[15]) {
+        r[15] = '⏸️';
+        changed++;
+      }
+    } else if (isHeldContact(r[15])) {
+      r[15] = '';
+      changed++;
+    }
+  }
+
+  if (!changed) {
+    return { ok: true, message: hold ? `No unreviewed contacts matched "${q}" to hold.` : `No held (⏸️) contacts matched "${q}" to unhold.` };
+  }
+  await google.rewriteTab(masterId, 'Master_Outreach', MASTER_HEADERS, masterRows);
+  return {
+    ok: true,
+    message: hold
+      ? `Placed ${changed} contact(s) matching "${q}" on HOLD (⏸️). No caller will be assigned until unheld.`
+      : `Released ${changed} held contact(s) matching "${q}" back into the calling queue.`,
+  };
+}
+
 module.exports = {
   getOutreachControlJid,
   getCallersGroupJid,
@@ -1797,6 +1902,7 @@ module.exports = {
   assignCallsToSingleCaller,
   swapCallerCalls,
   setCallerPriorityEvents,
+  setContactsHold,
   formatDashboardNow,
   renderTodaysCallsHtml,
   buildUnavailableProposal,

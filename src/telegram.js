@@ -282,7 +282,8 @@ const OUTREACH_HELP = `📞 <b>Outreach &amp; Callers Menu</b>
 /o_poll — Post poll <i>(or /o_poll status to view votes)</i>
 /o_assign — Assign Today's Calls (voters only)
 /o_give — Allot calls <i>(e.g. /o_give Amit, Estuti 5)</i>
-/o_swap — Replace/shift calls <i>(e.g. /o_swap Amit 2 | Amit all | Amit -&gt; Estuti)</i>
+/o_swap — Replace/shift calls <i>(e.g. /o_swap Amit 2,3,4 | Amit all | Amit -&gt; Estuti)</i>
+/o_hold | /o_unhold — Lock/unlock contacts from assignment <i>(e.g. /o_hold GSVM | 98XXXXXXXX)</i>
 /o_prio — Set caller priority event <i>(e.g. /o_prio Himanshu Utsarg Sports)</i>
 /o_format — Auto-format Todays Calls now
 /o_off — Turn caller off <i>(e.g. /o_off Amit [days, default 1])</i>
@@ -483,9 +484,11 @@ async function handleOutreachSubcommand(chatId, args, threadId) {
       );
     }
     const [leftRaw, rightRaw] = raw.split(/->|→/).map((s) => (s || '').trim());
-    const leftTokens = leftRaw.split(/\s+/).filter(Boolean);
+    // Support spaces around commas in number lists like "Amit 2, 3, 4"
+    const normalizedLeft = leftRaw.replace(/\s*,\s*/g, ',');
+    const leftTokens = normalizedLeft.split(/\s+/).filter(Boolean);
     const lastTok = leftTokens[leftTokens.length - 1] || '';
-    const hasSel = leftTokens.length >= 2 && (/^\d+$/.test(lastTok) || lastTok.toLowerCase() === 'all');
+    const hasSel = leftTokens.length >= 2 && (/^\d+(?:,\d+)*$/.test(lastTok) || lastTok.toLowerCase() === 'all');
     const selector = hasSel ? lastTok : 'all';
     const callerQuery = (hasSel ? leftTokens.slice(0, -1) : leftTokens).join(' ').trim();
     const targetCallerQuery = rightRaw || '';
@@ -506,6 +509,13 @@ async function handleOutreachSubcommand(chatId, args, threadId) {
       return reply('Usage: <code>/o_prio &lt;Caller&gt; &lt;Event1, Event2 | clear&gt;</code>');
     }
     const res = await outreachMaster.setCallerPriorityEvents({ callerQuery, eventsText });
+    return reply(esc(res.message));
+  }
+
+  if (sub === 'hold' || sub === 'unhold') {
+    const query = rest.join(' ').trim();
+    if (!query) return reply(`Usage: <code>/o_${sub} &lt;Name | Phone | Event/College Keyword&gt;</code>`);
+    const res = await outreachMaster.setContactsHold({ query, hold: sub === 'hold' });
     return reply(esc(res.message));
   }
 
