@@ -858,19 +858,30 @@ async function _assignCallsToSingleCallerImpl({ callerQuery, count = null, sendG
     const matchesFocus = matchIdx >= 0;
     if (focusMode === 'sole' && focusKeywords.length && !matchesFocus) continue;
 
-    const callerPrioBonus = callerMatchesPriorityEvent(caller, r) ? -20 : 0;
-    const sameCallerBonus = r[9] && r[9].toLowerCase() === caller.name.toLowerCase() ? -10 : 0;
-    const prio = (matchesFocus ? matchIdx : (isAdminRecall ? focusKeywords.length + 1 : focusKeywords.length + 2)) + callerPrioBonus + sameCallerBonus;
-    eligible.push({ rowIndex: i, row: r, priority: prio });
+    const focusRank = matchesFocus ? matchIdx : 999;
+    const sameCallerRank = r[9] && r[9].toLowerCase() === caller.name.toLowerCase() ? 0 : 1;
+    const callerPrioRank = callerMatchesPriorityEvent(caller, r) ? 0 : 1;
+    const recallRank = isAdminRecall ? 0 : 1;
+    eligible.push({ rowIndex: i, row: r, p10, focusRank, sameCallerRank, callerPrioRank, recallRank });
   }
 
   const cgSingle = getCallerGender(caller.name);
   eligible.sort((a, b) =>
-    a.priority - b.priority
+    a.focusRank - b.focusRank
+    || a.sameCallerRank - b.sameCallerRank
+    || a.callerPrioRank - b.callerPrioRank
+    || a.recallRank - b.recallRank
     || genderPreferenceRank(cgSingle, inferContactGender(a.row[1])) - genderPreferenceRank(cgSingle, inferContactGender(b.row[1]))
     || contactSortName(a.row[1]).localeCompare(contactSortName(b.row[1]))
   );
-  const picked = eligible.slice(0, needed);
+  const picked = [];
+  const seenPickedPhones = new Set(alreadyPhones);
+  for (const item of eligible) {
+    if (seenPickedPhones.has(item.p10)) continue;
+    seenPickedPhones.add(item.p10);
+    picked.push(item);
+    if (picked.length >= needed) break;
+  }
   if (!picked.length) {
     if (sendNotice && reason === 'manual') await sendNotice(`No eligible unassigned contacts left for ${caller.name}.`);
     return 0;
@@ -1039,10 +1050,13 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice, targetDateOb
 
   const masterRows = masterRowsRaw.map((row) => Array.from({ length: 16 }, (_, idx) => (row[idx] || '').trim()));
   const eligible = [];
+  const seenDailyPhones = new Set();
 
   for (let i = 0; i < masterRows.length; i++) {
     const r = masterRows[i];
-    if (r[6].toLowerCase() === 'exited' || !last10(r[2])) continue;
+    const p10 = last10(r[2]);
+    if (r[6].toLowerCase() === 'exited' || !p10 || seenDailyPhones.has(p10)) continue;
+    seenDailyPhones.add(p10);
 
     const status = r[10] || 'Not Called';
     const review = r[15] || '';

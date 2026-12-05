@@ -462,7 +462,14 @@ async function handleOutreachSubcommand(chatId, args, threadId) {
     }
     const [leftRaw, rightRaw] = raw.split(/->|→/).map((s) => (s || '').trim());
     // Support spaces around commas in number lists like "Amit 2, 3, 4"
-    const normalizedLeft = leftRaw.replace(/\s*,\s*/g, ',');
+    const normalizedLeft = leftRaw
+      .replace(/\b(\d+)\s*(?:to|-|–|—)\s*(\d+)\b/gi, (_, a, b) => {
+        const s = Math.min(Number(a), Number(b));
+        const e = Math.max(Number(a), Number(b));
+        if (e - s > 200) return `${a},${b}`;
+        return Array.from({ length: e - s + 1 }, (_, idx) => s + idx).join(',');
+      })
+      .replace(/\s*,\s*/g, ',');
     const leftTokens = normalizedLeft.split(/\s+/).filter(Boolean);
     const lastTok = leftTokens[leftTokens.length - 1] || '';
     const hasSel = leftTokens.length >= 2 && (/^\d+(?:,\d+)*$/.test(lastTok) || lastTok.toLowerCase() === 'all');
@@ -510,9 +517,10 @@ async function handleOutreachSubcommand(chatId, args, threadId) {
     if (!raw) {
       return reply(
         'Usage:\n' +
-        '• <code>/o_rm Amit 2,3,4</code> (remove specific S.No.s)\n' +
-        '• <code>/o_rm Amit, Diksha</code> (remove all pending for callers)\n' +
-        '• <code>/o_rm all</code> (clear all pending calls today)'
+        '• <code>/o_remove all</code> (clear all pending calls today)\n' +
+        '• <code>/o_remove Aman all</code> (remove all pending for Aman)\n' +
+        '• <code>/o_remove Aman 5 to 10</code> or <code>/o_remove Aman 5 - 10</code>\n' +
+        '• <code>/o_remove Amit 2,3,4</code> or <code>/o_remove Amit, Diksha</code>'
       );
     }
     if (raw.toLowerCase() === 'all') {
@@ -525,12 +533,19 @@ async function handleOutreachSubcommand(chatId, args, threadId) {
         threadId
       );
     }
-    const normalized = raw.replace(/\s*,\s*/g, ',');
-    const tokens = normalized.split(/\s+/).filter(Boolean);
+    const expanded = raw
+      .replace(/\b(\d+)\s*(?:to|-|–|—)\s*(\d+)\b/gi, (_, a, b) => {
+        const s = Math.min(Number(a), Number(b));
+        const e = Math.max(Number(a), Number(b));
+        if (e - s > 200) return `${a},${b}`;
+        return Array.from({ length: e - s + 1 }, (_, idx) => s + idx).join(',');
+      })
+      .replace(/\s*,\s*/g, ',');
+    const tokens = expanded.split(/\s+/).filter(Boolean);
     const lastTok = tokens[tokens.length - 1] || '';
-    const hasNums = tokens.length >= 2 && /^\d+(?:,\d+)*$/.test(lastTok);
-    const selector = hasNums ? lastTok : 'all';
-    const callersQuery = (hasNums ? tokens.slice(0, -1) : tokens).join(' ').trim();
+    const hasSel = tokens.length >= 2 && (lastTok.toLowerCase() === 'all' || /^\d+(?:,\d+)*$/.test(lastTok));
+    const selector = hasSel ? lastTok.toLowerCase() : 'all';
+    const callersQuery = (hasSel ? tokens.slice(0, -1) : tokens).join(' ').trim();
     await outreachMaster.removeAssignedCalls({
       callersQuery,
       selector,
