@@ -280,8 +280,7 @@ const OUTREACH_HELP = `📞 <b>Outreach &amp; Callers Menu</b>
 
 <b>👥 Callers &amp; Daily Flow</b>
 /o_poll — Post poll <i>(or /o_poll status to view votes)</i>
-/o_assign — Assign Today's Calls (voters only)
-/o_give — Allot calls <i>(e.g. /o_give Amit, Estuti 5)</i>
+/o_assign — Assign calls <i>(blank = voters | Amit 10, Estuti 5)</i>
 /o_swap — Replace/shift calls <i>(e.g. /o_swap Amit 2,3,4 | Amit all | Amit -&gt; Estuti)</i>
 /o_hold | /o_unhold — Lock/unlock contacts from assignment <i>(e.g. /o_hold GSVM | 98XXXXXXXX)</i>
 /o_prio — Set caller priority event <i>(e.g. /o_prio Himanshu Utsarg Sports)</i>
@@ -450,30 +449,6 @@ async function handleOutreachSubcommand(chatId, args, threadId) {
     return;
   }
 
-  if (sub === 'give') {
-    const lastIsNum = /^\d+$/.test(rest[rest.length - 1] || '');
-    const count = lastIsNum ? Number(rest[rest.length - 1]) : null;
-    const rawNames = (lastIsNum ? rest.slice(0, -1) : rest).join(' ').trim();
-    const callersList = rawNames.split(',').map((s) => s.trim()).filter(Boolean);
-    if (!callersList.length) return reply('Usage: <code>/o_give &lt;Caller1, Caller2&gt; [count]</code>');
-    return registerConfirm(
-      chatId,
-      `Confirm manually allotting <b>${count || 'default cap'}</b> call(s) to <b>${esc(callersList.join(', '))}</b>?`,
-      async () => {
-        for (const callerQuery of callersList) {
-          await outreachMaster.assignCallsToSingleCaller({
-            callerQuery,
-            count,
-            sendGroupMentionText: waBridge.sendGroupMentionText || waBridge.sendGroupText,
-            sendNotice: (m) => reply(esc(m)),
-            reason: 'manual',
-          });
-        }
-      },
-      threadId
-    );
-  }
-
   if (sub === 'swap') {
     const raw = rest.join(' ').trim();
     if (!raw) {
@@ -572,9 +547,36 @@ async function handleOutreachSubcommand(chatId, args, threadId) {
 
   if (sub === 'assign') {
     const arg = (rest[0] || '').toLowerCase();
-    // If a caller name is passed (e.g. "/o_assign Amit 5"), route to /o_give instead of wiping Todays Calls
+    // Manual caller allotment (e.g. "/o_assign Amit 10, Rohan 10, Estuti 5" or "/o_assign Amit, Estuti 5")
     if (arg && !['today', 'tomorrow', 'tom'].includes(arg)) {
-      return handleOutreachSubcommand(chatId, ['give', ...rest], threadId);
+      const rawInput = rest.join(' ').trim();
+      const segments = rawInput.split(/[,\n]+/).map((s) => s.trim()).filter(Boolean);
+      const parsedItems = segments.map((seg) => {
+        const m = seg.match(/^(.*?)\s*[:=\-]?\s*(\d+)$/);
+        if (m && m[1].trim()) return { callerQuery: m[1].trim(), count: Number(m[2]) };
+        return { callerQuery: seg, count: null };
+      }).filter((x) => x.callerQuery);
+      if (parsedItems.length > 1 && parsedItems[parsedItems.length - 1].count !== null && parsedItems.slice(0, -1).every((x) => x.count === null)) {
+        const shared = parsedItems[parsedItems.length - 1].count;
+        for (const item of parsedItems) item.count = shared;
+      }
+      const previewLines = parsedItems.map((x) => `• <b>${esc(x.callerQuery)}</b> — ${x.count || 'default cap'}`).join('\n');
+      return registerConfirm(
+        chatId,
+        `Confirm manually allotting calls:\n${previewLines}`,
+        async () => {
+          for (const item of parsedItems) {
+            await outreachMaster.assignCallsToSingleCaller({
+              callerQuery: item.callerQuery,
+              count: item.count,
+              sendGroupMentionText: waBridge.sendGroupMentionText || waBridge.sendGroupText,
+              sendNotice: (m) => reply(esc(m)),
+              reason: 'manual',
+            });
+          }
+        },
+        threadId
+      );
     }
     const isTomorrow = arg === 'tomorrow' || arg === 'tom';
     const targetDateObj = isTomorrow ? new Date(require('./config').getISTNow().getTime() + 86400000) : null;

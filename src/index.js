@@ -1,6 +1,6 @@
 const express = require('express');
 const cron = require('node-cron');
-const { PORT, TZ, MASTER_SHEET_ID, getISTNow, formatISTDate } = require('./config');
+const { PORT, TZ, MASTER_SHEET_ID, RENDER_EXTERNAL_URL, getISTNow, formatISTDate } = require('./config');
 const db = require('./db');
 const google = require('./google');
 const { state, loadMasterState, saveSetting, isPaused } = require('./state');
@@ -283,6 +283,13 @@ function setupCrons() {
     if (state.settings.EMERGENCY_STOP === 'TRUE') return;
     google.processRetryQueue(wa.sendControlMsg).catch(console.error);
   }, 120000);
+
+  // Keep Render awake 24/7 so overnight WhatsApp poll votes are never missed
+  if (RENDER_EXTERNAL_URL) {
+    setInterval(() => {
+      fetch(`${RENDER_EXTERNAL_URL}/health`).catch(() => {});
+    }, 600000);
+  }
 }
 
 async function main() {

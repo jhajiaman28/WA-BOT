@@ -347,6 +347,83 @@ function pickBestResponse(oldVal, newVal) {
   return responseRank(newVal) >= responseRank(oldVal) ? (newVal || oldVal) : oldVal;
 }
 
+function parseCallDateToObj(dateStr = '') {
+  const s = String(dateStr || '').trim().split(/\s+/)[0];
+  let m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+  if (m) {
+    let a = Number(m[1]), b = Number(m[2]);
+    const yy = m[3].length === 4 ? Number(m[3]) : 2000 + Number(m[3]);
+    // Google Forms timestamps are M/D/YYYY when a <= 12 and callDate came from Form Col A
+    if (m[3].length === 4 && a <= 12 && b <= 31) {
+      // Check if it looks like US M/D/YYYY by comparing closeness to today
+      const now = getISTNow();
+      const asDMY = new Date(yy, b - 1, a);
+      const asMDY = new Date(yy, a - 1, b);
+      return Math.abs(asMDY - now) < Math.abs(asDMY - now) ? asMDY : asDMY;
+    }
+    return new Date(yy, b - 1, a);
+  }
+  return getISTNow();
+}
+
+function addDaysFormatIST(baseDate, days) {
+  const d = new Date(baseDate.getTime() + days * 86400000);
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yy = String(d.getFullYear()).slice(-2);
+  return `${dd}/${mm}/${yy}`;
+}
+
+function parseFollowUpDateFromNote(note = '', baseDate = getISTNow()) {
+  const txt = String(note || '').trim();
+  if (!txt) return '';
+  const low = txt.toLowerCase();
+
+  // 1. Explicit DD/MM/YY or DD/MM/YYYY or DD-MM-YYYY
+  let m = txt.match(/\b(\d{1,2})[\/\-](\d{1,2})(?:[\/\-](\d{2,4}))?\b/);
+  if (m) {
+    const dd = Number(m[1]), mm = Number(m[2]);
+    if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12) {
+      const yy = m[3] ? (m[3].length === 4 ? m[3].slice(-2) : m[3]) : String(baseDate.getFullYear()).slice(-2);
+      return `${String(dd).padStart(2, '0')}/${String(mm).padStart(2, '0')}/${yy}`;
+    }
+  }
+
+  // 2. "6 Dec", "07 December", "15 Jan"
+  const monMap = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12 };
+  m = low.match(/\b(\d{1,2})\s*(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\b/);
+  if (m) {
+    const dd = Number(m[1]), mm = monMap[m[2]];
+    if (dd >= 1 && dd <= 31 && mm) {
+      let yr = baseDate.getFullYear();
+      const cand = new Date(yr, mm - 1, dd);
+      if (cand.getTime() < baseDate.getTime() - 7 * 86400000) yr += 1;
+      return `${String(dd).padStart(2, '0')}/${String(mm).padStart(2, '0')}/${String(yr).slice(-2)}`;
+    }
+  }
+
+  // 3. Relative Hindi/Hinglish/English phrases
+  if (/\b(parso|parson|day after)\b/i.test(low)) return addDaysFormatIST(baseDate, 2);
+  if (/\b(kal|tomorrow|tmrw|tmw|next day)\b/i.test(low)) return addDaysFormatIST(baseDate, 1);
+  if (/\b(next week|agle hafte|agale hafte)\b/i.test(low)) return addDaysFormatIST(baseDate, 7);
+  m = low.match(/\b(?:after|in)\s+(\d{1,2})\s+days?\b/) || low.match(/\b(\d{1,2})\s*(?:din|days?)\s*(?:baad|bad|later)\b/);
+  if (m) {
+    const dNum = Number(m[1]);
+    if (dNum >= 1 && dNum <= 60) return addDaysFormatIST(baseDate, dNum);
+  }
+
+  // 4. Weekday names ("Monday", "Sunday", etc.)
+  const dayIdx = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+  for (let i = 0; i < dayIdx.length; i++) {
+    if (new RegExp(`\\b${dayIdx[i]}\\b`, 'i').test(low)) {
+      let diff = (i - baseDate.getDay() + 7) % 7;
+      if (diff === 0) diff = 7;
+      return addDaysFormatIST(baseDate, diff);
+    }
+  }
+  return '';
+}
+
 function mergeInterests(oldVal = '', newVal = '') {
   const parts = `${oldVal},${newVal}`.split(',').map((s) => s.trim()).filter(Boolean);
   const seen = new Set();
@@ -1204,6 +1281,7 @@ async function syncFormResponsesAndReport({ sendNotice, sendReport = false, send
       phone: p10,
       event: (f[4] || '').trim() || prevSub?.event || '',
       status: prevSub ? pickBestStatus(prevSub.status, curStatus) : curStatus,
+      latestStatus: curStatus,
       response: prevSub ? pickBestResponse(prevSub.response, curResp) : curResp,
       interest: prevSub ? mergeInterests(prevSub.interest, curInt) : curInt,
       notes: (f[8] || '').trim(),
@@ -1234,12 +1312,38 @@ async function syncFormResponsesAndReport({ sendNotice, sendReport = false, send
 
     // Preserve concise multi-call history without duplicates
     const histEntry = `[${sub.callDate}] ${sub.status || 'Called'}${sub.response ? ` (${sub.response})` : ''}${sub.notes ? `: ${sub.notes}` : ''}`;
-    if (!r[14].includes(histEntry)) {
+    const isNewEntry = !r[14].includes(histEntry);
+    if (isNewEntry) {
       r[14] = r[14] ? `${r[14]} | ${histEntry}` : histEntry;
     }
-    // Clear Admin_Review only if it was a queued recall (🔁) that just got called today
-    if (todayLoggedPhones.has(p10) && r[15].includes('🔁')) {
-      r[15] = '';
+
+    // Auto-queue recalls for Not Answered / Callback Scheduled / follow-up dates (never override manual ✅ / ❌ / ❓ / ⏸️)
+    const manualLocked = r[15].includes('✅') || r[15].includes('❌') || r[15].includes('❓') || isHeldContact(r[15]);
+    const latestSt = (sub.latestStatus || sub.status || '').toLowerCase();
+    const isNotAnsweredLatest = /not answered|busy|switched off|no answer|not reachable/.test(latestSt);
+    const isCallbackLatest = /callback|follow/.test(latestSt);
+    const baseCallDate = parseCallDateToObj(sub.callDate || sub.timestamp);
+    const parsedFollowUp = parseFollowUpDateFromNote(sub.notes || '', baseCallDate);
+
+    if (!manualLocked) {
+      if (parsedFollowUp) {
+        r[13] = parsedFollowUp;
+        r[15] = '🔁';
+      } else if (isCallbackLatest) {
+        r[13] = addDaysFormatIST(baseCallDate, 1);
+        r[15] = '🔁';
+      } else if (isNotAnsweredLatest) {
+        const naAttempts = (r[14].match(/not answered|busy|switched off|no answer/gi) || []).length;
+        if (naAttempts >= 3) {
+          r[15] = '❓'; // Cap after 3 unanswered attempts for admin review
+        } else {
+          r[13] = addDaysFormatIST(baseCallDate, 1);
+          r[15] = '🔁';
+        }
+      } else if (todayLoggedPhones.has(p10) && r[15].includes('🔁')) {
+        // Completed call with no new follow-up date -> clear recall flag
+        r[15] = '';
+      }
     }
     updated++;
   }
