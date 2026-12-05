@@ -2202,7 +2202,159 @@ async function removeAssignedCalls({ callersQuery = '', selector = 'all', remove
   });
 }
 
+
+async function assignSpecificContacts({ callerQuery, entries = [], sendNotice = null }) {
+  return withTodaysCallsLock(async () => {
+    const masterId = getOutreachSheetId();
+    const dashId = getDashboardSheetId();
+    const [masterRowsRaw, rosterRows, todaysRowsRaw] = await Promise.all([
+      google.getRows(masterId, 'Master_Outreach!A2:P').catch(() => []),
+      google.getRows(masterId, 'Callers_Roster!A2:G').catch(() => []),
+      google.getRows(dashId, 'Todays Calls!A2:H').catch(() => []),
+    ]);
+
+    const parsed = parseRosterWithStatus(rosterRows);
+    const q = String(callerQuery || '').trim().toLowerCase();
+    const q10 = last10(callerQuery || '');
+    const isAuto = !q || q === 'auto' || q === 'any';
+    const fixedCaller = isAuto
+      ? null
+      : parsed.find((c) => (q10 && c.phone10 === q10) || c.name.toLowerCase() === q || c.name.toLowerCase().includes(q));
+    if (!isAuto && !fixedCaller) {
+      if (sendNotice) await sendNotice(`Caller "${callerQuery}" not found in active Callers_Roster. Use "/o_add auto <contacts>" to auto-assign.`);
+      return 0;
+    }
+
+    // Track pending load per caller today for balanced auto-assignment
+    const activeTodayNames = new Set(todaysRowsRaw.map((r) => (r[0] || '').trim().toLowerCase()).filter(Boolean));
+    const pendingLoad = new Map();
+    for (const r of todaysRowsRaw) {
+      const cn = (r[0] || '').trim().toLowerCase();
+      if (cn && !(r[7] || '').includes('Done')) pendingLoad.set(cn, (pendingLoad.get(cn) || 0) + 1);
+    }
+    const pickAutoCaller = (row) => {
+      const candidates = parsed.filter((c) => !c.onLeave && callerCanTakeContact(c, row));
+      if (!candidates.length) return null;
+      // Prefer callers already active today (either on Todays Calls or voted today)
+      const activePool = candidates.filter((c) => activeTodayNames.has(c.name.toLowerCase()) || c.availableToday);
+      const pool = activePool.length ? activePool : candidates;
+      const cGender = inferContactGender(row[1] || '');
+      pool.sort((a, b) => {
+        const gDiff = genderPreferenceRank(getCallerGender(a.name), cGender) - genderPreferenceRank(getCallerGender(b.name), cGender);
+        if (gDiff !== 0) return gDiff;
+        const lA = pendingLoad.get(a.name.toLowerCase()) || 0;
+        const lB = pendingLoad.get(b.name.toLowerCase()) || 0;
+        return lA - lB || a.name.localeCompare(b.name);
+      });
+      const chosen = pool[0];
+      pendingLoad.set(chosen.name.toLowerCase(), (pendingLoad.get(chosen.name.toLowerCase()) || 0) + 1);
+      return chosen;
+    };
+
+    const masterRows = masterRowsRaw.map((row) => Array.from({ length: 16 }, (_, idx) => (row[idx] || '').trim()));
+    const rebuiltToday = todaysRowsRaw.map((r) => {
+      const copy = Array.from({ length: 8 }, (_, idx) => (r[idx] || '').trim());
+      copy[3] = formatDialablePhone(copy[3]);
+      copy[6] = buildResponseLinkFormula({ caller: copy[0], name: copy[2], phone: copy[3], event: copy[4] });
+      return copy;
+    });
+
+    const activeFocus = (state.settings.OUTREACH_FOCUS_EVENT || '').split(',')[0].trim() || 'Direct Allotment';
+    let maxSno = masterRows.reduce((mx, r) => Math.max(mx, Number(r[0]) || 0), 0);
+    const added = [];
+    const skipped = [];
+
+    for (const rawEntry of entries) {
+      const raw = String(rawEntry || '').trim();
+      if (!raw) continue;
+      // Extract 10+ digit phone (handles +91 96281 55942, 9628155942, etc.)
+      const phoneMatch = raw.match(/(?:\+?91[\s\-]*)?\d[\d\s\-]{8,13}\d/);
+      const p10 = phoneMatch ? last10(phoneMatch[0]) : '';
+      const namePart = (phoneMatch ? raw.replace(phoneMatch[0], '') : raw).replace(/[|,:;\-]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+      let mIdx = -1;
+      if (p10) {
+        mIdx = masterRows.findIndex((r) => last10(r[2]) === p10);
+      } else if (namePart) {
+        const nl = namePart.toLowerCase();
+        mIdx = masterRows.findIndex((r) => (r[1] || '').toLowerCase() === nl);
+        if (mIdx < 0) mIdx = masterRows.findIndex((r) => (r[1] || '').toLowerCase().includes(nl));
+      }
+
+      let row;
+      let isNewRow = false;
+      if (mIdx >= 0) {
+        row = masterRows[mIdx];
+      } else if (p10) {
+        maxSno++;
+        const finalName = namePart || `Contact ${p10.slice(-4)}`;
+        row = [
+          String(maxSno), finalName, `+91${p10}`, 'Direct Allotment', 'Direct Allotment',
+          activeFocus, 'Active', '', '', '', 'Not Called', '', '', '', 'Added via /o_add', '',
+        ];
+        isNewRow = true;
+      } else {
+        skipped.push(`"${raw}" (not found & no phone number)`);
+        continue;
+      }
+
+      const targetCaller = fixedCaller || pickAutoCaller(row);
+      if (!targetCaller) {
+        skipped.push(`"${row[1]}" (no eligible caller for this batch/event)`);
+        continue;
+      }
+      row[9] = targetCaller.name;
+      if (activeFocus && !row[5].toLowerCase().includes(activeFocus.toLowerCase())) {
+        row[5] = row[5] ? `${activeFocus}, ${row[5]}` : activeFocus;
+      }
+      if ((row[15] || '').includes('✅') || isHeldContact(row[15])) row[15] = '🔁';
+      if (isNewRow) masterRows.push(row);
+      else masterRows[mIdx] = row;
+
+      const dialPhone = formatDialablePhone(row[2]);
+      const existingIdx = rebuiltToday.findIndex((t) => last10(t[3]) === last10(row[2]));
+      const shortEv = shortEventLabel(row[5]);
+      const formLink = buildResponseLinkFormula({ caller: targetCaller.name, name: row[1], phone: dialPhone, event: shortEv });
+      const roleCollege = [row[7], row[8]].filter(Boolean).join(' — ');
+
+      if (existingIdx >= 0) {
+        rebuiltToday[existingIdx] = [targetCaller.name, '0', row[1], dialPhone, shortEv, roleCollege, formLink, '⏳ Pending'];
+      } else {
+        rebuiltToday.push([targetCaller.name, '0', row[1], dialPhone, shortEv, roleCollege, formLink, '⏳ Pending']);
+      }
+      added.push(isAuto ? `${row[1]} (${dialPhone}) → ${targetCaller.name}` : `${row[1]} (${dialPhone})`);
+    }
+
+    if (!added.length) {
+      if (sendNotice) await sendNotice(`No contacts allotted${fixedCaller ? ' to ' + fixedCaller.name : ''}.${skipped.length ? '\nSkipped: ' + skipped.join(', ') : ''}`);
+      return 0;
+    }
+
+    // Re-number S.No. per caller cleanly
+    const seqMap = new Map();
+    for (const t of rebuiltToday) {
+      const n = (seqMap.get(t[0]) || 0) + 1;
+      seqMap.set(t[0], n);
+      t[1] = String(n);
+    }
+
+    await google.rewriteTab(dashId, 'Todays Calls', TODAY_HEADERS, rebuiltToday, 'USER_ENTERED');
+    await google.formatTodaysCallsTab(dashId, rebuiltToday).catch(() => {});
+    await google.rewriteTab(masterId, 'Master_Outreach', MASTER_HEADERS, masterRows);
+    callsPageCache.fetchedAt = 0;
+    try { require('./outreachWeb').bustWebCache(); } catch {}
+
+    if (sendNotice) {
+      let msg = `✅ ${isAuto ? 'Auto-allotted' : 'Allotted'} ${added.length} contact(s)${fixedCaller ? ' to ' + fixedCaller.name : ''}:\n` + added.map((x) => `• ${x}`).join('\n');
+      if (skipped.length) msg += `\n⚠️ Skipped: ${skipped.join(', ')}`;
+      await sendNotice(msg);
+    }
+    return added.length;
+  });
+}
+
 module.exports = {
+  assignSpecificContacts,
   buildPrefilledFormUrl,
   getOutreachControlJid,
   getCallersGroupJid,

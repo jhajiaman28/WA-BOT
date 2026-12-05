@@ -282,6 +282,7 @@ const OUTREACH_HELP = `📞 <b>Outreach &amp; Callers Menu</b>
 <b>👥 Callers &amp; Daily Flow</b>
 /o_poll — Post poll <i>(or /o_poll status to view votes)</i>
 /o_assign — Assign calls <i>(blank = voters | Amit 10, Estuti 5)</i>
+/o_add — Assign specific contact(s) <i>(e.g. /o_add Rohan Suman Sharma 9628155942)</i>
 /o_swap — Replace/shift calls <i>(e.g. /o_swap Amit 2,3,4 | Amit all | Amit -&gt; Estuti)</i>
 /o_hold | /o_unhold — Lock/unlock contacts from assignment <i>(e.g. /o_hold GSVM | 98XXXXXXXX)</i>
 /o_prio — Set caller priority event <i>(e.g. /o_prio Himanshu Utsarg Sports)</i>
@@ -551,6 +552,65 @@ async function handleOutreachSubcommand(chatId, args, threadId) {
       callersQuery,
       selector,
       removeAll: false,
+      sendNotice: (m) => reply(esc(m)),
+    });
+    return;
+  }
+
+  if (sub === 'add') {
+    const rawBody = rest.join(' ').trim();
+    if (!rawBody) {
+      return reply(
+        'Usage (single or multiple contacts):\n' +
+        '• <code>/o_add Rohan Suman Sharma +91 96281 55942</code>\n' +
+        '• <code>/o_add Rohan 9628155942</code> (existing contact)\n' +
+        '• <code>/o_add Rohan: Suman 9628155942, Piyush 98XXXXXXXX</code>\n' +
+        '• Or put each contact on a new line after <code>/o_add Rohan</code>'
+      );
+    }
+    // Supports:
+    // 1) Explicit caller: "/o_add Rohan Suman 9628155942", "/o_add Rohan: ...", "/o_add Rohan\n..."
+    // 2) Auto caller: "/o_add auto Suman 9628155942", "/o_add 9628155942"
+    let callerQuery = '';
+    let contactsText = '';
+    const nlIdx = rawBody.indexOf('\n');
+    const sepMatch = rawBody.match(/^([^:\|\n]+)\s*[:\|]\s*([\s\S]+)$/);
+    if (sepMatch) {
+      callerQuery = sepMatch[1].trim();
+      contactsText = sepMatch[2].trim();
+    } else if (/^(?:\+?91[\s\-]*)?\d[\d\s\-]{8,13}\d/.test(rawBody)) {
+      callerQuery = 'auto';
+      contactsText = rawBody;
+    } else if (nlIdx > 0 && !/\d{7,}/.test(rawBody.slice(0, nlIdx)) && rawBody.slice(0, nlIdx).trim().split(/\s+/).length === 1) {
+      callerQuery = rawBody.slice(0, nlIdx).trim();
+      contactsText = rawBody.slice(nlIdx + 1).trim();
+    } else {
+      const spIdx = rawBody.indexOf(' ');
+      if (spIdx > 0) {
+        callerQuery = rawBody.slice(0, spIdx).trim();
+        contactsText = rawBody.slice(spIdx + 1).trim();
+      } else {
+        callerQuery = 'auto';
+        contactsText = rawBody;
+      }
+    }
+    // Merge standalone phone line with previous name-only line (e.g. "Suman Sharma\n+91 96281 55942")
+    const rawParts = contactsText.split(/[,\n]+/).map((s) => s.trim()).filter(Boolean);
+    const entries = [];
+    for (const part of rawParts) {
+      const isPhoneOnly = /^(?:\+?91[\s\-]*)?\d[\d\s\-]{8,13}\d$/.test(part);
+      if (isPhoneOnly && entries.length && !/\d{8,}/.test(entries[entries.length - 1])) {
+        entries[entries.length - 1] = `${entries[entries.length - 1]} ${part}`;
+      } else {
+        entries.push(part);
+      }
+    }
+    if (!callerQuery || !entries.length) {
+      return reply('Specify a caller and at least one contact, e.g. <code>/o_add Rohan Suman Sharma 9628155942</code>');
+    }
+    await outreachMaster.assignSpecificContacts({
+      callerQuery,
+      entries,
       sendNotice: (m) => reply(esc(m)),
     });
     return;
