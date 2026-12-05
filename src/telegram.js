@@ -274,6 +274,7 @@ const OUTREACH_HELP = `📞 <b>Outreach &amp; Callers Menu</b>
 <i>Tap any command below (or run in your Outreach topic)</i>
 
 <b>📊 Overview &amp; Focus</b>
+/o_admin — Open Admin Review &amp; Overview Dashboard
 /o_events — Event counts &amp; active focus
 /o_focus — Set focus <i>(e.g. /o_focus priority Sanjay Van, ReadSpace)</i>
 /o_cap — Set daily calls/caller <i>(e.g. /o_cap 5)</i>
@@ -553,6 +554,13 @@ async function handleOutreachSubcommand(chatId, args, threadId) {
       sendNotice: (m) => reply(esc(m)),
     });
     return;
+  }
+
+  if (sub === 'admin') {
+    const { getAdminUrl } = require('./outreachWeb');
+    const adminUrl = getAdminUrl();
+    const baseUrl = adminUrl.split('/admin')[0];
+    return reply(`🛡️ <b>Outreach Admin Command Center:</b>\n<a href="${adminUrl}">Open Admin Dashboard ↗</a>\n\n📞 <b>Callers Page:</b>\n<a href="${baseUrl}/calls">${baseUrl}/calls</a>`);
   }
 
   if (sub === 'format') {

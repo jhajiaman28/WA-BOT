@@ -12,10 +12,12 @@ const reminders = require('./reminders');
 const memberTracker = require('./memberTracker');
 const quiz = require('./quiz');
 const outreachMaster = require('./outreachMaster');
+const outreachWeb = require('./outreachWeb');
 const { processIncomingMessage } = require('./commands');
 const { generateTauntOption } = require('./ai');
 
 const app = express();
+app.use(express.json());
 
 app.get('/health', (_req, res) => {
   const { isConnected } = wa.getStatus();
@@ -32,15 +34,50 @@ app.get('/health', (_req, res) => {
 
 app.get('/calls', async (req, res) => {
   try {
-    const html = await outreachMaster.renderTodaysCallsHtml({
+    const html = await outreachWeb.renderCallsPage({
       selectedCaller: String(req.query.caller || '').trim(),
       forceRefresh: req.query.refresh === '1',
+      syncFn: outreachMaster.syncFormResponsesAndReport,
+      buildFormUrlFn: outreachMaster.buildPrefilledFormUrl,
     });
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     res.send(html);
   } catch (err) {
     res.status(500).send(`<h3>Could not load Today's Calls</h3><pre>${err.message}</pre>`);
+  }
+});
+
+app.get('/admin', async (req, res) => {
+  if (String(req.query.key || '').trim() !== outreachWeb.ADMIN_KEY) {
+    return res.status(403).send('<h3>403 Forbidden</h3><p>Valid admin key required. Run /o_admin in Telegram to get your direct link.</p>');
+  }
+  try {
+    const html = await outreachWeb.renderAdminPage({
+      forceRefresh: req.query.refresh === '1',
+      syncFn: outreachMaster.syncFormResponsesAndReport,
+    });
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(html);
+  } catch (err) {
+    res.status(500).send(`<h3>Could not load Admin Center</h3><pre>${err.message}</pre>`);
+  }
+});
+
+app.post('/api/admin/review', async (req, res) => {
+  if (String(req.body?.key || '').trim() !== outreachWeb.ADMIN_KEY) {
+    return res.status(403).json({ ok: false, error: 'Unauthorized' });
+  }
+  try {
+    const result = await outreachWeb.handleAdminReviewAction({
+      rowNum: req.body?.rowNum,
+      phone: req.body?.phone,
+      action: req.body?.action,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
   }
 });
 
@@ -276,7 +313,7 @@ function setupCrons() {
   // Sync Outreach Google Form responses every 2 minutes so Todays Calls Status updates promptly
   setInterval(() => {
     if (state.settings.EMERGENCY_STOP === 'TRUE') return;
-    outreachMaster.syncFormResponsesAndReport({ sendNotice: null, sendReport: false }).catch(() => {});
+    outreachMaster.syncFormResponsesAndReport({ sendNotice: null, sendReport: false, onPositiveAlert: (html) => telegram.sendTopicAlert('outreach', html) }).catch(() => {});
   }, 120000);
 
   setInterval(() => {

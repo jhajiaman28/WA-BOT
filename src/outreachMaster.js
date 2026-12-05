@@ -1287,7 +1287,7 @@ async function executeReassignment({ callerName, sendGroupMentionText, sendNotic
   return idx;
 }
 
-async function syncFormResponsesAndReport({ sendNotice, sendReport = false, sendForward = null }) {
+async function syncFormResponsesAndReport({ sendNotice, sendReport = false, sendForward = null, onPositiveAlert = null }) {
   const masterId = getOutreachSheetId();
   const dashId = getDashboardSheetId();
   const [formRows, masterRowsRaw, todaysRows, rosterRows] = await Promise.all([
@@ -1328,6 +1328,37 @@ async function syncFormResponsesAndReport({ sendNotice, sendReport = false, send
       notes: (f[8] || '').trim(),
     });
   }
+
+  // Instant Telegram alert for newly arrived Positive / Callback responses
+  try {
+    const prevAlerted = Number(state.settings.OUTREACH_LAST_ALERTED_FORM_ROW);
+    if (!Number.isFinite(prevAlerted) || state.settings.OUTREACH_LAST_ALERTED_FORM_ROW === undefined || state.settings.OUTREACH_LAST_ALERTED_FORM_ROW === '') {
+      await saveSetting('OUTREACH_LAST_ALERTED_FORM_ROW', String(formRows.length), 'Last alerted Form Responses 1 row count');
+    } else if (formRows.length > prevAlerted) {
+      const newRows = formRows.slice(prevAlerted);
+      await saveSetting('OUTREACH_LAST_ALERTED_FORM_ROW', String(formRows.length), 'Last alerted Form Responses 1 row count');
+      if (onPositiveAlert) {
+        const { getAdminUrl } = require('./outreachWeb');
+        const adminUrl = getAdminUrl();
+        for (const nr of newRows) {
+          const st = String(nr[5] || '').trim();
+          const rp = String(nr[6] || '').trim();
+          const low = `${st} ${rp}`.toLowerCase();
+          if (low.includes('positive') || low.includes('interested') || low.includes('callback')) {
+            const escT = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            const cName = escT(nr[2] || 'Unknown');
+            const cPhone = escT(last10(nr[3] || '') || nr[3] || '');
+            const cCaller = escT(nr[1] || 'Caller');
+            const cInt = escT(nr[7] || '');
+            const cNote = escT((nr[8] || '').slice(0, 220));
+            const icon = low.includes('highly positive') ? '🌟' : (low.includes('callback') ? '📞' : '🟢');
+            const msg = `${icon} <b>${escT(rp || st)}</b> — <b>${cName}</b> (${cPhone})\nCaller: ${cCaller}${cInt ? ` • Interest: ${cInt}` : ''}${cNote ? `\n<i>${cNote}</i>` : ''}\n<a href="${adminUrl}">Open Admin Review ↗</a>`;
+            await onPositiveAlert(msg).catch(() => {});
+          }
+        }
+      }
+    }
+  } catch (e) { console.warn('[Positive Alert]', e.message); }
 
   let updated = 0;
   const nameUpdates = [];
@@ -2172,6 +2203,7 @@ async function removeAssignedCalls({ callersQuery = '', selector = 'all', remove
 }
 
 module.exports = {
+  buildPrefilledFormUrl,
   getOutreachControlJid,
   getCallersGroupJid,
   getEventBreakdown,
