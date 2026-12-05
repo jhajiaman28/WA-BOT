@@ -580,14 +580,23 @@ async function handleOutreachSubcommand(chatId, args, threadId) {
         chatId,
         `Confirm manually allotting calls:\n${previewLines}`,
         async () => {
+          const allottedSummary = [];
           for (const item of parsedItems) {
-            await outreachMaster.assignCallsToSingleCaller({
+            const res = await outreachMaster.assignCallsToSingleCaller({
               callerQuery: item.callerQuery,
               count: item.count,
               sendGroupMentionText: waBridge.sendGroupMentionText || waBridge.sendGroupText,
               sendNotice: (m) => reply(esc(m)),
               reason: 'manual',
+              suppressGroupPost: true,
             });
+            if (res && res.count > 0) allottedSummary.push(res);
+          }
+          const callersJid = outreachMaster.getCallersGroupJid ? outreachMaster.getCallersGroupJid() : null;
+          if (allottedSummary.length && callersJid && (waBridge.sendGroupMentionText || waBridge.sendGroupText)) {
+            const sendFn = waBridge.sendGroupMentionText || waBridge.sendGroupText;
+            const listLines = allottedSummary.map((x, i) => `${i + 1}. *${x.callerName}* — ${x.count} calls`).join('\n');
+            await sendFn(callersJid, `📋 *Calls Allotted:*\n${listLines}\n\nPlease check the pinned /calls link.`, []);
           }
         },
         threadId

@@ -293,20 +293,37 @@ function isRestrictedContact(row) {
   return getRestrictedKeywords().some((k) => hay.includes(k));
 }
 
+const BATCH_CODE_REGEX = /\b(q2|r2|s2|t2|u2|v2)\b/i;
+
+function extractContactBatch(row) {
+  const fullText = `${row[1] || ''} ${row[7] || ''} ${row[8] || ''} ${row[5] || ''}`;
+  const m = fullText.match(BATCH_CODE_REGEX);
+  return m ? m[1].toLowerCase() : '';
+}
+
 function callerHasMedicosAccess(caller) {
   const allowed = (caller.allowedEvents || []).join(' ').toLowerCase();
   return /\b(medicos?|gsvm|u2|utsarg)\b/i.test(allowed);
 }
 
 function callerMatchesPriorityEvent(caller, row) {
-  const allowed = (caller.allowedEvents || []).filter(Boolean);
+  const allowed = (caller.allowedEvents || []).filter(Boolean).map((s) => s.toLowerCase());
   if (!allowed.length) return false;
+  const contactBatch = extractContactBatch(row);
+  if (contactBatch) {
+    return allowed.includes(contactBatch);
+  }
   if (isMedicosBatchContact(row) && callerHasMedicosAccess(caller)) return true;
   const hay = `${row[1] || ''} ${row[3] || ''} ${row[4] || ''} ${row[5] || ''} ${row[7] || ''} ${row[8] || ''}`.toLowerCase();
   return allowed.some((k) => hay.includes(k));
 }
 
 function callerCanTakeContact(caller, row) {
+  const contactBatch = extractContactBatch(row);
+  if (contactBatch) {
+    const allowed = (caller.allowedEvents || []).filter(Boolean).map((s) => s.toLowerCase());
+    return allowed.includes(contactBatch);
+  }
   if (isRestrictedContact(row)) {
     return callerMatchesPriorityEvent(caller, row);
   }
@@ -807,7 +824,7 @@ async function assignCallsToSingleCaller(opts) {
   return withTodaysCallsLock(() => _assignCallsToSingleCallerImpl(opts));
 }
 
-async function _assignCallsToSingleCallerImpl({ callerQuery, count = null, sendGroupMentionText = null, sendNotice = null, reason = 'manual' }) {
+async function _assignCallsToSingleCallerImpl({ callerQuery, count = null, sendGroupMentionText = null, sendNotice = null, reason = 'manual', suppressGroupPost = false }) {
   const masterId = getOutreachSheetId();
   const dashId = getDashboardSheetId();
   const [masterRowsRaw, rosterRows, todaysRowsRaw] = await Promise.all([
@@ -883,8 +900,11 @@ async function _assignCallsToSingleCallerImpl({ callerQuery, count = null, sendG
     if (picked.length >= needed) break;
   }
   if (!picked.length) {
-    if (sendNotice && reason === 'manual') await sendNotice(`No eligible unassigned contacts left for ${caller.name}.`);
-    return 0;
+    if (sendNotice && reason === 'manual') {
+      const fLabel = focusRaw ? ` in focus "${focusRaw}"` : '';
+      await sendNotice(`⚠️ ${caller.name}: 0 eligible contacts left${fLabel} (requested ${needed}).`);
+    }
+    return { callerName: caller.name, count: 0 };
   }
 
   const rebuiltToday = todaysRowsRaw.map((r) => {
@@ -912,17 +932,22 @@ async function _assignCallsToSingleCallerImpl({ callerQuery, count = null, sendG
   await google.rewriteTab(masterId, 'Master_Outreach', MASTER_HEADERS, masterRows);
 
   const callersJid = getCallersGroupJid();
-  if (callersJid && sendGroupMentionText) {
-    const baseUrl = (process.env.RENDER_EXTERNAL_URL || 'https://wa-bot-kuhh.onrender.com').replace(/\/$/, '');
-    const dashUrl = `${baseUrl}/calls`;
-    const tag = caller.phone10 ? `@91${caller.phone10}` : caller.name;
-    const mentions = caller.phone10 ? [`91${caller.phone10}@s.whatsapp.net`] : [];
-    const prefix = reason === 'late_vote' ? '✅ *Updated Today\'s Calls (Vote Received):*' : '📌 *Calls Allotted:*';
-    await sendGroupMentionText(callersJid, `${prefix} ${tag} (+${picked.length})
-📋 ${dashUrl}`, mentions);
+  const tagEnabled = String(state.settings.OUTREACH_TAG_CALLERS || '').toLowerCase() === 'true';
+  if (!suppressGroupPost && callersJid && sendGroupMentionText) {
+    const label = tagEnabled && caller.phone10 ? `@91${caller.phone10}` : caller.name;
+    const mentions = tagEnabled && caller.phone10 ? [`91${caller.phone10}@s.whatsapp.net`] : [];
+    const prefix = reason === 'late_vote' ? 'Calls Updated (Vote Received):' : 'Calls Allotted:';
+    await sendGroupMentionText(callersJid, `${prefix} ${label} (${picked.length} calls)`, mentions);
   }
-  if (sendNotice) await sendNotice(`Allotted ${picked.length} call(s) to ${caller.name} (${reason === 'late_vote' ? 'late poll vote' : 'manual'}).`);
-  return picked.length;
+  if (sendNotice) {
+    if (picked.length < needed) {
+      const fLabel = focusRaw ? ` "${focusRaw}"` : '';
+      await sendNotice(`⚠️ ${caller.name}: requested ${needed}, allotted ${picked.length} — focus${fLabel} exhausted for this caller (0 remaining).`);
+    } else {
+      await sendNotice(`✅ ${caller.name}: allotted ${picked.length} call(s) (${reason === 'late_vote' ? 'late poll vote' : 'manual'}).`);
+    }
+  }
+  return { callerName: caller.name, count: picked.length };
 }
 
 async function handleAvailabilityVote({ voterJid, pushName, selectedOptions, sendGroupMentionText = null, sendNotice = null }) {
@@ -1148,8 +1173,9 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice, targetDateOb
     if (!list.length) continue;
     list.sort((a, b) => contactSortName(a.row[1]).localeCompare(contactSortName(b.row[1])));
     callerSeq++;
-    if (c.phone10) mentions.push(`91${c.phone10}@s.whatsapp.net`);
-    const tagPart = c.phone10 ? ` (@91${c.phone10})` : '';
+    const tagEnabled = String(state.settings.OUTREACH_TAG_CALLERS || '').toLowerCase() === 'true';
+    if (tagEnabled && c.phone10) mentions.push(`91${c.phone10}@s.whatsapp.net`);
+    const tagPart = tagEnabled && c.phone10 ? ` (@91${c.phone10})` : '';
     summaryParts.push(`${callerSeq}. *${c.name}*${tagPart} — ${list.length} calls`);
     list.forEach((item, idx) => {
       const r = item.row;
@@ -1244,7 +1270,8 @@ async function executeReassignment({ callerName, sendGroupMentionText, sendNotic
     const tags = [];
     for (const [name, cnt] of newlyAssigned.entries()) {
       const cObj = available.find((x) => x.name === name);
-      if (cObj?.phone10) {
+      const tagEnabled = String(state.settings.OUTREACH_TAG_CALLERS || '').toLowerCase() === 'true';
+      if (tagEnabled && cObj?.phone10) {
         mentions.push(`91${cObj.phone10}@s.whatsapp.net`);
         tags.push(`@91${cObj.phone10} (+${cnt})`);
       } else {
