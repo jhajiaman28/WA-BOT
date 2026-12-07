@@ -17,7 +17,8 @@ const { normalizePhone } = require('./config');
 const db = require('./db');
 const google = require('./google');
 const { state , setPendingPrompt } = require('./state');
-const { processIncomingMessage } = require('./commands');
+const { handleQuoteReply } = require('./commands');
+const { isAuthorized } = require('./state');
 const gita = require('./categories/gitaAttendance');
 const memberTracker = require('./memberTracker');
 const quiz = require('./quiz');
@@ -133,6 +134,13 @@ async function sendDM(targetJid, text) {
     console.error('[sendDM]', err.message);
     return false;
   }
+}
+
+async function sendGitaControlMsg(text) {
+  if (telegram.isTelegramConfigured()) {
+    return telegram.sendTopicAlert('gita', telegram.waToTgHtml(text));
+  }
+  return sendControlMsg(text);
 }
 
 async function sendControlMsg(text) {
@@ -527,13 +535,26 @@ async function startWhatsApp({ manual = false } = {}) {
 
           const poll = state.activePolls.get(pollId);
           if (poll && poll.secret) {
-            const { decrypted, voterJid } = tryDecryptVote(pu, msg, poll);
-            const selectedHashes = (decrypted?.selectedOptions || []).map((b) => Buffer.from(b).toString('hex'));
-            const selectedNames = poll.options.filter((opt) =>
-              selectedHashes.includes(crypto.createHash('sha256').update(opt).digest('hex'))
-            );
-            const finalOpts = selectedNames.length ? selectedNames : ['__UNVOTE__'];
-            await gita.handleVote({ poll, voterJid, pushName: msg.pushName || '', selectedOptions: finalOpts, sendControlMsg });
+            try {
+              const { decrypted, voterJid } = tryDecryptVote(pu, msg, poll);
+              const selectedHashes = (decrypted?.selectedOptions || []).map((b) => Buffer.from(b).toString('hex'));
+              const selectedNames = poll.options.filter((opt) =>
+                selectedHashes.includes(crypto.createHash('sha256').update(opt).digest('hex'))
+              );
+              const finalOpts = selectedNames.length ? selectedNames : ['__UNVOTE__'];
+              const resolvedPhone = voterJid.includes('@lid') ? db.getPhoneForLid(voterJid) : '';
+              const resolvedName = msg.pushName || (voterJid.includes('@lid') ? db.getNameForLid(voterJid) : '');
+              await gita.handleVote({
+                poll,
+                voterJid,
+                resolvedPhone,
+                pushName: resolvedName,
+                selectedOptions: finalOpts,
+                sendControlMsg: sendGitaControlMsg,
+              });
+            } catch (e) {
+              console.warn('[Gita Vote Decrypt Skip]', e.message);
+            }
             continue;
           }
 
@@ -595,24 +616,6 @@ async function startWhatsApp({ manual = false } = {}) {
           if (isExplicitUnavail) continue;
         }
 
-        const pollCtrlJid = quiz.getPollControlJid?.();
-        const outreachCtrlJid = outreachMaster.getOutreachControlJid?.();
-        if (chatJid === state.settings.CONTROL_GROUP_JID) {
-          console.log('[CMD:Sandbox]', { fromMe: msg.key.fromMe, text: text.slice(0, 50) });
-        } else if (outreachCtrlJid && chatJid === outreachCtrlJid) {
-          console.log('[CMD:Outreach]', { fromMe: msg.key.fromMe, text: text.slice(0, 50) });
-        } else if (pollCtrlJid && chatJid === pollCtrlJid) {
-          console.log('[CMD:PollCtrl]', { fromMe: msg.key.fromMe, text: text.slice(0, 50) });
-          await quiz.handleIncoming({
-            sock,
-            chatJid,
-            senderJid,
-            text,
-            globalEmergencyStop: state.settings.EMERGENCY_STOP === 'TRUE',
-          });
-          continue;
-        }
-
         const handledPipeline = await quiz.handlePipelineMessage({
           chatJid,
           msgId: msg.key.id,
@@ -623,20 +626,17 @@ async function startWhatsApp({ manual = false } = {}) {
         });
         if (handledPipeline) continue;
 
-        await processIncomingMessage({
-          sock,
-          chatJid,
-          senderJid,
-          text,
-          quotedId,
-          sendControlMsg,
-          sendPoll,
-          enqueuePoll,
-          sendDM,
-          editControlMsg,
-          deleteControlMsg,
-          sendGroupMentionText,
-        });
+        if (quotedId && chatJid === state.settings.CONTROL_GROUP_JID && isAuthorized(senderJid, 'CONTROL')) {
+          await handleQuoteReply({
+            quotedId,
+            replyText: text,
+            sendControlMsg,
+            enqueuePoll,
+            sendDM,
+            editControlMsg,
+            deleteControlMsg,
+          });
+        }
       } catch (err) {
         console.error('[WA Message Error]', err.message);
         await telegram.sendAdminAlert(`<b>WA Message Error:</b> <code>${err.message}</code>`).catch(() => {});
@@ -723,7 +723,16 @@ async function startWhatsApp({ manual = false } = {}) {
               a.voters.some((v) => v === voterJid || (voterPhone && normalizePhone(v) === voterPhone))
             )?.name;
             if (votedOption) {
-              await gita.handleVote({ poll, voterJid, pushName: '', selectedOptions: [votedOption], sendControlMsg });
+              const resolvedPhone = voterJid.includes('@lid') ? db.getPhoneForLid(voterJid) : '';
+              const resolvedName = voterJid.includes('@lid') ? db.getNameForLid(voterJid) : '';
+              await gita.handleVote({
+                poll,
+                voterJid,
+                resolvedPhone,
+                pushName: resolvedName,
+                selectedOptions: [votedOption],
+                sendControlMsg: sendGitaControlMsg,
+              });
             }
           }
         }

@@ -13,7 +13,6 @@ const memberTracker = require('./memberTracker');
 const quiz = require('./quiz');
 const outreachMaster = require('./outreachMaster');
 const outreachWeb = require('./outreachWeb');
-const { processIncomingMessage } = require('./commands');
 const { generateTauntOption } = require('./ai');
 
 const app = express();
@@ -274,8 +273,7 @@ function setupCrons() {
     if (isPaused('quiz') || quiz.isEventPaused()) return;
     const pkg = await quiz.generateWeeklyReportPackage().catch(() => null);
     if (pkg) {
-      const sent = await quiz.broadcastWeeklyReport({ wa, pkg }).catch(() => []);
-      await telegram.sendTopicAlert('poll', `🏆 <b>Weekly Quiz Leaderboard Sent</b> to ${sent.join(', ') || 'none'}`).catch(() => {});
+      await telegram.sendQuizWeeklyPreviewConfirm(pkg).catch((e) => console.error('[QUIZ SUNDAY PREVIEW]', e.message));
     }
   }, { timezone: TZ });
 
@@ -284,6 +282,7 @@ function setupCrons() {
     await db.pruneOldSentMessages();
     await db.pruneOldQuizPosters();
     await db.pruneOldQuizPolls();
+    await db.pruneOldQuizMsgMap();
   }, { timezone: TZ });
 
   cron.schedule('0 0 * * 0', async () => {
@@ -322,25 +321,10 @@ function setupCrons() {
       const match = s.repeat === 'DAILY' ? s.runAtIST === hhmm : s.runAtIST === todayHHMM;
       if (!match) continue;
 
-      if (s.payload.startsWith('#')) {
-        await processIncomingMessage({
-          sock: { sendMessage: (jid, body) => wa.sendGroupText(jid, body.text) },
-          chatJid: s.targetJid,
-          senderJid: process.env.OWNER_PHONE || '',
-          text: s.payload,
-          quotedId: null,
-          sendControlMsg: wa.sendControlMsg,
-          sendPoll: wa.sendPoll,
-          enqueuePoll: wa.enqueuePoll,
-          sendDM: wa.sendDM,
-          editControlMsg: wa.editControlMsg,
-        }).catch(console.error);
-      } else {
-        const msgText = s.payload.startsWith('@')
-          ? reminders.getTemplateText(s.payload.slice(1).trim())
-          : s.payload;
-        await wa.sendGroupText(s.targetJid, msgText).catch(console.error);
-      }
+      const msgText = s.payload.startsWith('@')
+        ? reminders.getTemplateText(s.payload.slice(1).trim())
+        : s.payload;
+      await wa.sendGroupText(s.targetJid, msgText).catch(console.error);
 
       if (s.repeat === 'ONCE') {
         s.status = 'DONE';

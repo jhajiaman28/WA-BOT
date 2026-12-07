@@ -174,13 +174,14 @@ async function markMemberVote({ poll, officialName, symbol, sendControlMsg }) {
   }
 }
 
-async function handleVote({ poll, voterJid, pushName, selectedOptions, sendControlMsg }) {
+async function handleVote({ poll, voterJid, resolvedPhone = '', pushName, selectedOptions, sendControlMsg }) {
   if (!selectedOptions?.length) return;
   const symbol = mapOptionToSymbol(selectedOptions[0]);
   const binding = state.bindings.find((b) => b.groupJid === poll.groupJid) || { bindKey: CATEGORY };
-  state.voteCache.set(`${poll.pollMsgId}:${voterJid}`, { poll, voterJid, pushName, symbol, groupKey: binding.bindKey });
+  const lookupJid = resolvedPhone ? `${normalizePhone(resolvedPhone)}@s.whatsapp.net` : voterJid;
+  state.voteCache.set(`${poll.pollMsgId}:${voterJid}`, { poll, voterJid: lookupJid, pushName, symbol, groupKey: binding.bindKey });
 
-  const member = findMember(voterJid, binding.bindKey);
+  const member = findMember(voterJid, binding.bindKey) || (resolvedPhone ? findMember(lookupJid, binding.bindKey) : null);
   if (member) {
     return markMemberVote({ poll, officialName: member.officialName, symbol, sendControlMsg });
   }
@@ -190,7 +191,7 @@ async function handleVote({ poll, voterJid, pushName, selectedOptions, sendContr
     ? members.find((m) => pushName.toLowerCase().includes(m.name.toLowerCase()) || m.name.toLowerCase().includes(pushName.toLowerCase()))
     : null;
 
-  const phone = normalizePhone(voterJid);
+  const phone = normalizePhone(resolvedPhone || voterJid);
   const suggestion = candidate ? `\nSuggested match: *${candidate.name}*` : '';
   const msg = await sendControlMsg(
     `❓ *Unrecognized Voter* (+${phone}, Name: "${pushName || 'Unknown'}") voted *${symbol}* on *${poll.targetDate}*.${suggestion}\n\nQuote-reply:\n• *Yes* (confirm suggested)\n• *No = ExactName* (save permanently)\n• *Today = ExactName* (mark today only)\n• *Skip* (ignore)`
@@ -371,7 +372,6 @@ async function pruneOldLogs() {
     const pollRows = await google.getRows(MASTER_SHEET_ID, 'Active_Polls!A2:J');
     const keptPolls = pollRows.filter((r) => !r[9] || Number(r[9]) > Date.now());
     if (keptPolls.length < pollRows.length) {
-      const { sheets } = (() => ({ sheets: null }))();
       await google.updateRange(MASTER_SHEET_ID, 'Active_Polls!A2:J' + (pollRows.length + 1), pollRows.map((r) => (!r[9] || Number(r[9]) > Date.now()) ? r : Array(10).fill('')), 'RAW');
     }
   } catch {}

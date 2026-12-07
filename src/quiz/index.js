@@ -14,6 +14,8 @@ const {
 } = require('./dispatch');
 const { generateWeeklyPdf } = require('./pdf');
 const { AUDIENCE_GROUPS, PIPELINE_GROUPS } = require('./config');
+let dbRef = null;
+try { dbRef = require('../db'); } catch {}
 
 const sheets = new SheetsClient();
 const permissions = new PermissionManager(sheets);
@@ -32,8 +34,13 @@ function rememberCapped(map, key, value, max = 500) {
   }
 }
 
+function getPostSelectionJid() {
+  const settings = sheets.getSettingsMap();
+  return settings.POST_SELECTION_JID || PIPELINE_GROUPS.POST_SELECTION;
+}
+
 function getPipelineGroupLabel(chatJid) {
-  if (chatJid === PIPELINE_GROUPS.POST_SELECTION) return 'WA-Post Selection';
+  if (chatJid === getPostSelectionJid()) return 'WA-Post Selection';
   if (chatJid === PIPELINE_GROUPS.QUESTION_REVIEW) return 'WA- Question Review';
   if (chatJid === PIPELINE_GROUPS.FINAL_REVIEW) return 'WA- Final Review';
   if (chatJid === PIPELINE_GROUPS.SPARE_POST) return 'WA- Spare Post';
@@ -72,17 +79,27 @@ async function handlePipelineMessage({ chatJid, msgId, senderName, text, quotedI
   const cleanText = (text || '').trim();
   if (!cleanText) return true;
 
+  // Never swallow # sandbox commands in Spark Control / Post Selection
+  if (cleanText.startsWith('#')) return false;
+
   // Track any message containing [P-XX] across review/spare groups so emoji reactions map cleanly
   const pidMatch = cleanText.match(/\b(P-\d+)\b/i);
   if (pidMatch) {
-    rememberCapped(trackedPostMsgs, msgId, pidMatch[1].toUpperCase());
+    const pid = pidMatch[1].toUpperCase();
+    rememberCapped(trackedPostMsgs, msgId, pid);
+    if (dbRef?.isDbReady?.()) await dbRef.saveQuizMsgMap(msgId, 'tracked_post', { postId: pid });
   }
 
   // WA-Post Selection intake + quote-reply proposed plan selection
-  if (chatJid === PIPELINE_GROUPS.POST_SELECTION) {
-    if (quotedId && postSelectionMsgs.has(quotedId)) {
+  if (chatJid === getPostSelectionJid()) {
+    let origQuoted = quotedId ? postSelectionMsgs.get(quotedId) : null;
+    if (!origQuoted && quotedId && dbRef?.isDbReady?.()) {
+      const savedQ = await dbRef.getQuizMsgMap(quotedId);
+      if (savedQ?.kind === 'post_selection') origQuoted = savedQ.payload;
+    }
+    if (quotedId && origQuoted) {
       // A team member replied with a proposed plan / add-on prompt -> select post & lock prompt
-      const orig = postSelectionMsgs.get(quotedId);
+      const orig = origQuoted;
       const res = await submitCandidatePost(sheets, {
         senderName: orig.senderName,
         topic: orig.topic,
@@ -91,6 +108,7 @@ async function handlePipelineMessage({ chatJid, msgId, senderName, text, quotedI
       });
       if (!res.duplicate) {
         rememberCapped(trackedPostMsgs, quotedId, res.postId);
+        if (dbRef?.isDbReady?.()) await dbRef.saveQuizMsgMap(quotedId, 'tracked_post', { postId: res.postId });
         if (sendPollAlert && res.pollControlReminder) {
           await sendPollAlert(`📌 <b>Post Selected via Proposed Plan</b> (by ${senderName})\n\n${res.pollControlReminder}`);
         }
@@ -98,13 +116,15 @@ async function handlePipelineMessage({ chatJid, msgId, senderName, text, quotedI
       return true;
     }
 
-    // Store candidate post in memory so ✅ reaction or quote-reply selects it
+    // Store candidate post in memory + Supabase so ✅ reaction or quote-reply survives restarts
     const firstLine = cleanText.split(/\r?\n/)[0].slice(0, 60);
-    rememberCapped(postSelectionMsgs, msgId, {
+    const candidate = {
       senderName: senderName || 'Team Member',
       topic: firstLine,
       text: cleanText,
-    });
+    };
+    rememberCapped(postSelectionMsgs, msgId, candidate);
+    if (dbRef?.isDbReady?.()) await dbRef.saveQuizMsgMap(msgId, 'post_selection', candidate);
     return true;
   }
 
@@ -119,8 +139,12 @@ async function handlePipelineReaction({ chatJid, targetMsgId, emoji, reviewerNam
   const settings = sheets.getSettingsMap();
 
   // 1. Reaction in WA-Post Selection with ✅ selects the candidate post
-  if (chatJid === PIPELINE_GROUPS.POST_SELECTION && emoji === settings.EMOJI_APPROVE) {
-    const orig = postSelectionMsgs.get(targetMsgId);
+  if (chatJid === getPostSelectionJid() && emoji === settings.EMOJI_APPROVE) {
+    let orig = postSelectionMsgs.get(targetMsgId);
+    if (!orig && dbRef?.isDbReady?.()) {
+      const saved = await dbRef.getQuizMsgMap(targetMsgId);
+      if (saved?.kind === 'post_selection') orig = saved.payload;
+    }
     if (!orig) return true;
     const res = await submitCandidatePost(sheets, {
       senderName: orig.senderName,
@@ -133,6 +157,7 @@ async function handlePipelineReaction({ chatJid, targetMsgId, emoji, reviewerNam
       }
     } else {
       rememberCapped(trackedPostMsgs, targetMsgId, res.postId);
+      if (dbRef?.isDbReady?.()) await dbRef.saveQuizMsgMap(targetMsgId, 'tracked_post', { postId: res.postId });
       if (sendPollAlert && res.pollControlReminder) {
         await sendPollAlert(res.pollControlReminder);
       }
@@ -141,7 +166,11 @@ async function handlePipelineReaction({ chatJid, targetMsgId, emoji, reviewerNam
   }
 
   // 2. Reaction in Name Groups / Question Review / Final Review / Spare Post
-  const postId = trackedPostMsgs.get(targetMsgId);
+  let postId = trackedPostMsgs.get(targetMsgId);
+  if (!postId && dbRef?.isDbReady?.()) {
+    const saved = await dbRef.getQuizMsgMap(targetMsgId);
+    if (saved?.kind === 'tracked_post') postId = saved.payload?.postId;
+  }
   if (!postId) return true;
 
   const res = await handleEmojiReaction(sheets, {

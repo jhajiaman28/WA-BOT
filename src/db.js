@@ -87,6 +87,15 @@ async function initDb() {
     );
   `);
 
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS quiz_msg_map (
+      msg_id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+  `);
+
   await loadLidMapIntoMemory();
   dbReady = true;
   console.log(`[DB] Supabase PostgreSQL ready. Loaded ${lidCache.size} LID mappings.`);
@@ -373,6 +382,41 @@ async function pruneOldQuizPolls() {
   }
 }
 
+
+async function saveQuizMsgMap(msgId, kind, payload) {
+  if (!dbReady || !pool || !msgId) return;
+  try {
+    await pool.query(
+      `INSERT INTO quiz_msg_map (msg_id, kind, payload_json, created_at)
+       VALUES ($1, $2, $3, NOW())
+       ON CONFLICT (msg_id) DO UPDATE SET kind = EXCLUDED.kind, payload_json = EXCLUDED.payload_json`,
+      [msgId, kind, JSON.stringify(payload)]
+    );
+  } catch (e) {
+    console.error('[DB SaveQuizMsgMap Error]', e.message);
+  }
+}
+
+async function getQuizMsgMap(msgId) {
+  if (!dbReady || !pool || !msgId) return null;
+  try {
+    const { rows } = await pool.query('SELECT kind, payload_json FROM quiz_msg_map WHERE msg_id = $1 LIMIT 1', [msgId]);
+    if (!rows.length) return null;
+    return { kind: rows[0].kind, payload: JSON.parse(rows[0].payload_json) };
+  } catch {
+    return null;
+  }
+}
+
+async function pruneOldQuizMsgMap() {
+  if (!dbReady || !pool) return;
+  try {
+    await pool.query(`DELETE FROM quiz_msg_map WHERE created_at < NOW() - INTERVAL '14 days'`);
+  } catch (e) {
+    console.error('[DB PruneQuizMsgMap Error]', e.message);
+  }
+}
+
 async function closeDb() {
   if (pool) {
     try { await pool.end(); } catch {}
@@ -400,5 +444,8 @@ module.exports = {
   saveQuizActivePoll,
   getQuizActivePoll,
   pruneOldQuizPolls,
+  saveQuizMsgMap,
+  getQuizMsgMap,
+  pruneOldQuizMsgMap,
 };
 

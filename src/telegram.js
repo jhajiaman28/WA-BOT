@@ -66,7 +66,7 @@ async function sendDocument(chatId, filename, buffer, caption = '', threadId = n
   return data;
 }
 
-async function editText(chatId, messageId, text, replyMarkup = null) {
+async function editText(chatId, messageId, text, replyMarkup = null, threadId = null) {
   const payload = {
     chat_id: chatId,
     message_id: messageId,
@@ -76,7 +76,7 @@ async function editText(chatId, messageId, text, replyMarkup = null) {
   };
   if (replyMarkup) payload.reply_markup = replyMarkup;
   const res = await tgApi('editMessageText', payload);
-  if (!res?.ok) return sendText(chatId, text, replyMarkup);
+  if (!res?.ok) return sendText(chatId, text, replyMarkup, threadId);
   return res;
 }
 
@@ -829,7 +829,7 @@ async function handleCommand(chatId, rawText, threadId = null) {
   }
 
   if (cmd === '/sync_votes') {
-    await gita.syncCachedVotes((msg) => reply(esc(msg)));
+    await gita.syncCachedVotes((msg) => reply(waToTgHtml(msg)));
     return;
   }
 
@@ -1017,7 +1017,7 @@ async function handleCommand(chatId, rawText, threadId = null) {
       const doneMsg = res.status === 'SENT'
         ? `Sent Gita poll (<b>${esc(res.dateStr)}</b> — ${esc(res.sessionName || 'Session')}) to <b>${esc(binding.groupName)}</b>.`
         : `Poll result: <b>${esc(res.status)}</b>`;
-      return prog?.result?.message_id ? editText(chatId, prog.result.message_id, doneMsg) : reply(doneMsg);
+      return prog?.result?.message_id ? editText(chatId, prog.result.message_id, doneMsg, null, threadId) : reply(doneMsg);
     };
 
     if (isTest) return run();
@@ -1171,6 +1171,24 @@ function stopTelegram() {
   polling = false;
 }
 
+async function sendQuizWeeklyPreviewConfirm(pkg) {
+  if (!isTelegramConfigured() || !pkg) return;
+  const target = getTopicTarget('poll');
+  const chatId = target ? target.chatId : TELEGRAM_ADMIN_IDS[0];
+  const threadId = target ? target.threadId : null;
+  if (!chatId) return;
+  await sendDocument(chatId, pkg.filename, pkg.buffer, pkg.summaryText.slice(0, 950), threadId);
+  await registerConfirm(
+    chatId,
+    `Sunday Leaderboard Ready (<b>${esc(pkg.ranked.length)}</b> participants, <b>${pkg.pollsCount}</b> polls).\nEdit any messy names in <code>Participant_Names</code> if needed, then tap <b>Confirm</b> to broadcast to <b>VSC + Climate Within</b>.`,
+    async () => {
+      const sent = await quiz.broadcastWeeklyReport({ wa: waBridge, pkg, isTest: false });
+      await sendTopicAlert('poll', `🏆 <b>Weekly Quiz Leaderboard Sent</b> to ${esc(sent.join(', ') || 'none')}`);
+    },
+    threadId
+  );
+}
+
 module.exports = {
   startTelegram,
   stopTelegram,
@@ -1178,5 +1196,7 @@ module.exports = {
   sendTopicAlert,
   proposeCallerReassignment,
   sendGitaSessionCheck,
+  waToTgHtml,
+  sendQuizWeeklyPreviewConfirm,
   isTelegramConfigured,
 };
