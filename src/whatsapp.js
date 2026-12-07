@@ -434,7 +434,7 @@ async function startWhatsApp({ manual = false } = {}) {
         if (db.isDbReady()) {
           await db.clearPostgresAuth('primary');
         } else {
-          fs.rmSync({ recursive: true, force: true });
+          // Supabase pg-auth only; no local auth dir to remove
         }
         await telegram.sendAdminAlert('<b>WhatsApp Logged Out.</b> Cleared stale session — send /qr to re-link.').catch(() => {});
         scheduleReconnect(5000);
@@ -862,7 +862,7 @@ module.exports = {
     if (db.isDbReady()) {
       await db.clearPostgresAuth('primary');
     } else {
-      fs.rmSync({ recursive: true, force: true });
+      // Supabase pg-auth only; no local auth dir to remove
     }
     hasSentQrAlert = false;
     await startWhatsApp({ manual: true });

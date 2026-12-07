@@ -363,7 +363,7 @@ async function handleOutreachSubcommand(chatId, args, threadId) {
       '<b>Outreach Events &amp; Sources</b>',
       `Focus: <b>${esc(info.focusMode.toUpperCase())}</b>${info.focusEvent ? ` — <code>${esc(info.focusEvent)}</code>` : ''}${info.targetDate ? ` (Target: ${esc(info.targetDate)})` : ''}`,
       `Default Daily Cap: <b>${info.dailyCap}</b> | Pending Review: <b>${info.totalPendingReview}</b>\n`,
-      ...info.events.map(([ev, s], i) => `${i + 1}. <b>${esc(ev)}</b> — ${s.total} total (${s.notCalled} new, ${s.recall} recall, ${s.pendingReview} unreviewed)`),
+      ...info.events.map(([ev, s], i) => `${i + 1}. <b>${esc(ev)}</b> — <b>${s.total}</b> total | 📞 <b>${s.called}</b> called | ⏳ <b>${s.remaining}</b> left (${s.notCalled} new, ${s.recall} recall)`),
     ];
     return prog?.result?.message_id ? editText(chatId, prog.result.message_id, lines.join('\n')) : reply(lines.join('\n'));
   }

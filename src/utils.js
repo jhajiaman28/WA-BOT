@@ -72,6 +72,7 @@ function shortEventLabel(raw = '') {
   const s = String(raw || '').trim();
   if (!s) return 'General';
   const low = s.toLowerCase();
+  if (low.includes('post event priority')) return 'Post Event Priority';
   if (low.includes('atal ghat')) return 'Atal Ghat Priority';
   if (low.includes('sanjay van')) return 'Sanjay Van';
   if (low.includes('readspace')) return 'ReadSpace';

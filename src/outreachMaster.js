@@ -425,7 +425,7 @@ async function getEventBreakdown() {
     const row = Array.from({ length: 16 }, (_, i) => (r[i] || '').trim());
     if (row[6].toLowerCase() === 'exited') continue;
     const ev = shortEventLabel(row[5]);
-    const cur = stats.get(ev) || { total: 0, notCalled: 0, recall: 0, done: 0, pendingReview: 0 };
+    const cur = stats.get(ev) || { total: 0, called: 0, remaining: 0, notCalled: 0, recall: 0, done: 0, pendingReview: 0 };
     cur.total++;
     const status = row[10] || 'Not Called';
     const review = row[15] || '';
@@ -436,6 +436,8 @@ async function getEventBreakdown() {
       cur.pendingReview++;
       totalPendingReview++;
     }
+    cur.called = cur.total - cur.notCalled;
+    cur.remaining = cur.notCalled + cur.recall;
     stats.set(ev, cur);
   }
 
@@ -580,7 +582,7 @@ async function syncMasterOutreach({ forceDir = false, sendNotice = null }) {
           exitByPhone.delete(p10);
         } else {
           byPhone.set(p10, [
-            '', bestName, `+91${p10}`, tg.groupName, tg.groupName, eventTag, 'Active',
+            '', bestName, `+91${p10}`, tg.groupName, tg.groupName, mergeTags(eventTag, 'Post Event Priority'), 'Active',
             '', '', '', 'Not Called', '', '', '', '', '',
           ]);
           orderedPhones.push(p10);
@@ -601,7 +603,7 @@ async function syncMasterOutreach({ forceDir = false, sendNotice = null }) {
   for (const [p10, info] of dirMap.entries()) {
     if (excludeSet.has(p10) || byPhone.has(p10) || exitByPhone.has(p10)) continue;
     byPhone.set(p10, [
-      '', info.name || '(Pending Name)', `+91${p10}`, 'Directory Only', 'Directory Only', info.source, 'Active',
+      '', info.name || '(Pending Name)', `+91${p10}`, 'Directory Only', 'Directory Only', mergeTags(info.source, 'Post Event Priority'), 'Active',
       '', '', '', 'Not Called', '', '', '', '', '',
     ]);
     orderedPhones.push(p10);
