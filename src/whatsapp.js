@@ -497,6 +497,28 @@ async function startWhatsApp({ manual = false } = {}) {
           await db.saveSentMessage(msg.key, inner);
         }
 
+
+        if (inner.reactionMessage) {
+          if (state.settings.EMERGENCY_STOP !== 'TRUE') {
+            const rx = inner.reactionMessage;
+            const targetChat = rx.key?.remoteJid || msg.key.remoteJid;
+            const targetId = rx.key?.id;
+            const emoji = rx.text || '';
+            const reviewerJid = msg.key.fromMe ? (sock.user?.id || '') : (msg.key.participant || msg.key.remoteJid || '');
+            const reviewerName = msg.pushName || db.getNameForLid(reviewerJid) || reviewerJid.split('@')[0] || 'Reviewer';
+            if (targetChat && targetId && emoji) {
+              await quiz.handlePipelineReaction({
+                chatJid: targetChat,
+                targetMsgId: targetId,
+                emoji,
+                reviewerName,
+                sendPollAlert: (html) => telegram.sendTopicAlert('poll', html),
+              });
+            }
+          }
+          continue;
+        }
+
         if (inner.pollUpdateMessage) {
           if (state.settings.EMERGENCY_STOP === 'TRUE') continue;
           const pu = inner.pollUpdateMessage;
@@ -586,6 +608,8 @@ async function startWhatsApp({ manual = false } = {}) {
 
         const text = inner.conversation
           || inner.extendedTextMessage?.text
+          || inner.imageMessage?.caption
+          || inner.videoMessage?.caption
           || inner.editedMessage?.message?.protocolMessage?.editedMessage?.conversation
           || '';
         const chatJid = msg.key.remoteJid;
