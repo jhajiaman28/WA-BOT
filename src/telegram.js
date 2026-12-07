@@ -100,10 +100,10 @@ async function sendTopicAlert(topic, text, replyMarkup = null) {
   if (!isTelegramConfigured()) return null;
   const target = getTopicTarget(topic);
   if (target) {
-    return sendText(target.chatId, text, replyMarkup, target.threadId).catch(() => null);
+    return sendText(target.chatId, text, replyMarkup, target.threadId).catch((e) => { console.error('[TG TopicAlert Error]', e.message); return null; });
   }
   const primaryAdmin = TELEGRAM_ADMIN_IDS[0];
-  if (primaryAdmin) return sendText(primaryAdmin, text, replyMarkup).catch(() => null);
+  if (primaryAdmin) return sendText(primaryAdmin, text, replyMarkup).catch((e) => { console.error('[TG TopicAlert Error]', e.message); return null; });
   return null;
 }
 

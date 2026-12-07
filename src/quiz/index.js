@@ -123,6 +123,7 @@ async function handlePipelineMessage({ chatJid, msgId, senderName, text, quotedI
       topic: firstLine,
       text: cleanText,
     };
+    console.log(`[QUIZ:Intake] Stored candidate post ${msgId} from ${candidate.senderName} (${firstLine})`);
     rememberCapped(postSelectionMsgs, msgId, candidate);
     if (dbRef?.isDbReady?.()) await dbRef.saveQuizMsgMap(msgId, 'post_selection', candidate);
     return true;
@@ -138,8 +139,11 @@ async function handlePipelineReaction({ chatJid, targetMsgId, emoji, reviewerNam
 
   const settings = sheets.getSettingsMap();
 
+  const normEmoji = (e) => String(e || '').replace(/\uFE0F/g, '').trim();
+  console.log(`[QUIZ:Reaction] ${groupLabel} | msg=${targetMsgId} | emoji=${emoji} | by=${reviewerName}`);
+
   // 1. Reaction in WA-Post Selection with ✅ selects the candidate post
-  if (chatJid === getPostSelectionJid() && emoji === settings.EMOJI_APPROVE) {
+  if (chatJid === getPostSelectionJid() && normEmoji(emoji) === normEmoji(settings.EMOJI_APPROVE)) {
     let orig = postSelectionMsgs.get(targetMsgId);
     if (!orig && dbRef?.isDbReady?.()) {
       const saved = await dbRef.getQuizMsgMap(targetMsgId);

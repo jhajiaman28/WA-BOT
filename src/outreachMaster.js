@@ -1327,7 +1327,7 @@ async function _syncFormResponsesAndReportImpl({ sendNotice, sendReport = false,
     const sub = latestMap.get(p10);
     if (!sub) continue;
 
-    if (sub.name && r[1] && sub.name.toLowerCase() !== r[1].toLowerCase() && sub.name !== '(Pending Name)') {
+    if (sub.name && (!r[1] || sub.name.toLowerCase() !== r[1].toLowerCase()) && sub.name !== '(Pending Name)') {
       nameUpdates.push(`${r[1]} -> ${sub.name} (${r[2]})`);
       r[1] = sub.name;
     }
@@ -1393,6 +1393,11 @@ async function _syncFormResponsesAndReportImpl({ sendNotice, sendReport = false,
       todaysUpdated++;
       continue;
     }
+    const subT = latestMap.get(p10);
+    if (subT?.name && subT.name !== '(Pending Name)' && subT.name.toLowerCase() !== (t[2] || '').toLowerCase()) {
+      t[2] = subT.name;
+      todaysUpdated++;
+    }
     t[3] = formatDialablePhone(t[3]);
     t[6] = buildResponseLinkFormula({ caller: t[0], name: t[2], phone: t[3], event: t[4] });
     if (todayLoggedPhones.has(p10) && !isDone) {
@@ -1417,7 +1422,7 @@ async function _syncFormResponsesAndReportImpl({ sendNotice, sendReport = false,
   if (todaysUpdated > 0) {
     await google.rewriteTab(dashId, "Todays Calls", TODAY_HEADERS, normalizedToday, 'USER_ENTERED');
     await google.formatTodaysCallsTab(dashId, normalizedToday).catch((e) => console.warn('[Format Todays Calls]', e.message));
-    callsPageCache.fetchedAt = 0;
+    try { require('./outreachWeb').bustWebCache(); } catch {}
   }
 
   // Sync Call_History_Feed (powers My_Calls_Log filter) and Leaderboard & Attendance on Dashboard
@@ -1922,7 +1927,7 @@ async function setContactsHold({ query = '', hold = true }) {
       }
       await google.rewriteTab(dashId, 'Todays Calls', TODAY_HEADERS, kept, 'USER_ENTERED');
       await google.formatTodaysCallsTab(dashId, kept).catch((e) => console.warn('[Format Todays Calls]', e.message));
-      callsPageCache.fetchedAt = 0;
+      try { require('./outreachWeb').bustWebCache(); } catch {}
     }
   }
 
@@ -2004,7 +2009,7 @@ async function removeAssignedCalls({ callersQuery = '', selector = 'all', remove
     await google.rewriteTab(dashId, 'Todays Calls', TODAY_HEADERS, kept, 'USER_ENTERED');
     await google.formatTodaysCallsTab(dashId, kept).catch((e) => console.warn('[Format Todays Calls]', e.message));
     await google.rewriteTab(masterId, 'Master_Outreach', MASTER_HEADERS, masterRows);
-    callsPageCache.fetchedAt = 0;
+    try { require('./outreachWeb').bustWebCache(); } catch {}
 
     if (sendNotice) {
       await sendNotice(`Removed ${removedCount} pending call(s) from Today's Calls (${kept.length} remaining).`);
@@ -2152,7 +2157,6 @@ async function assignSpecificContacts({ callerQuery, entries = [], sendNotice = 
     await google.rewriteTab(dashId, 'Todays Calls', TODAY_HEADERS, rebuiltToday, 'USER_ENTERED');
     await google.formatTodaysCallsTab(dashId, rebuiltToday).catch(() => {});
     await google.rewriteTab(masterId, 'Master_Outreach', MASTER_HEADERS, masterRows);
-    callsPageCache.fetchedAt = 0;
     try { require('./outreachWeb').bustWebCache(); } catch {}
 
     if (sendNotice) {

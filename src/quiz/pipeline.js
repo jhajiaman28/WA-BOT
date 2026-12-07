@@ -27,27 +27,32 @@ function nextPostId(sheets) {
   return `P-${maxNum + 1}`;
 }
 
+function escHtml(s) {
+  return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 function buildAiReminder(postId, stage, { addOnPrompt = '', revisionCount = 0 } = {}) {
+  const pid = escHtml(postId);
   if (stage === 'Awaiting_5_Questions') {
-    const addonNote = addOnPrompt ? `\n• Add-on Prompt: _${addOnPrompt}_` : '';
+    const addonNote = addOnPrompt ? `\n• Add-on Prompt: <i>${escHtml(addOnPrompt)}</i>` : '';
     return [
-      `🤖 *AI Action Needed — 5 Questions (${postId})*`,
-      `Please run \`/poll-preparation\` manually for \`${postId}\`.${addonNote}`,
-      `Submit with: \`#submit_q ${postId} <5 questions text>\``,
+      `🤖 <b>AI Action Needed — 5 Questions (${pid})</b>`,
+      `Please run <code>/poll-preparation</code> manually for <code>${pid}</code>.${addonNote}`,
+      `Submit with: <code>/quiz #submit_q ${pid} &lt;5 questions text&gt;</code>`,
     ].join('\n');
   }
   if (stage === 'Awaiting_Full_Package') {
     return [
-      `🤖 *AI Action Needed — Full Package (${postId})*`,
-      `Winning question approved! Please generate Context, Options, Answer & 2 Posters via \`/poll-preparation\`.`,
-      `Submit with: \`#submit_pkg ${postId} <topic> | <context> | <question> | <A;;B;;C;;D> | <correct> | <answer> | <m_poster> | <e_poster>\``,
+      `🤖 <b>AI Action Needed — Full Package (${pid})</b>`,
+      `Winning question approved! Generate Context, Options, Answer &amp; 2 Posters via <code>/poll-preparation</code>.`,
+      `Submit using <code>/q_set ${pid} context ...</code>, <code>/q_set ${pid} question ...</code>, <code>/q_set ${pid} answer ...</code> + <code>/q_poster ${pid} morning|evening</code>`,
     ].join('\n');
   }
   if (revisionCount > 0) {
-    const targetCmd = stage.startsWith('Q_') ? `#submit_q ${postId}` : `#submit_pkg ${postId}`;
+    const targetCmd = stage.startsWith('Q_') ? `/quiz #submit_q ${pid}` : `/q_set ${pid}`;
     return [
-      `🔄 *AI Revision Needed (${postId} — Rev #${revisionCount})*`,
-      `Stage \`${stage}\` flagged for changes. Please re-run \`/poll-preparation\` and update via \`${targetCmd} ...\``,
+      `🔄 <b>AI Revision Needed (${pid} — Rev #${revisionCount})</b>`,
+      `Stage <code>${escHtml(stage)}</code> flagged for changes. Re-run <code>/poll-preparation</code> and update via <code>${targetCmd} ...</code>`,
     ].join('\n');
   }
   return null;
