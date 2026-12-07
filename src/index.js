@@ -1,6 +1,6 @@
 const express = require('express');
 const cron = require('node-cron');
-const { PORT, TZ, MASTER_SHEET_ID, RENDER_EXTERNAL_URL, getISTNow, formatISTDate } = require('./config');
+const { PORT, TZ, MASTER_SHEET_ID, getISTNow, formatISTDate } = require('./config');
 const db = require('./db');
 const google = require('./google');
 const { state, loadMasterState, saveSetting, isPaused } = require('./state');
@@ -33,6 +33,10 @@ app.get('/health', (_req, res) => {
 });
 
 app.get('/calls', async (req, res) => {
+  const callsKey = (process.env.OUTREACH_CALLS_KEY || '').trim();
+  if (callsKey && String(req.query.key || '').trim() !== callsKey) {
+    return res.status(403).send('<h3>403 Forbidden</h3><p>Valid key required to view Today\'s Calls.</p>');
+  }
   try {
     const html = await outreachWeb.renderCallsPage({
       selectedCaller: String(req.query.caller || '').trim(),
@@ -81,7 +85,10 @@ app.post('/api/admin/review', async (req, res) => {
   }
 });
 
-app.get('/qr', (_req, res) => {
+app.get('/qr', (req, res) => {
+  if (String(req.query.key || '').trim() !== outreachWeb.ADMIN_KEY) {
+    return res.status(403).send('<h3>403 Forbidden</h3><p>Valid admin key required (?key=...).</p>');
+  }
   const { isConnected, latestQRDataUrl } = wa.getStatus();
   if (isConnected) return res.send('<h2>WhatsApp is connected!</h2>');
   if (!latestQRDataUrl) return res.send('<h2>Waiting for QR code... refresh in 5 seconds.</h2>');
@@ -237,6 +244,8 @@ function setupCrons() {
   cron.schedule('0 3 * * *', async () => {
     await gita.pruneOldLogs();
     await db.pruneOldSentMessages();
+    await db.pruneOldQuizPosters();
+    await db.pruneOldQuizPolls();
   }, { timezone: TZ });
 
   cron.schedule('0 0 * * 0', async () => {
@@ -307,13 +316,13 @@ function setupCrons() {
   // Background 30-min sync — strictly respects EMERGENCY_STOP and connection state
   setInterval(() => {
     if (state.settings.EMERGENCY_STOP === 'TRUE' || !wa.getStatus().isConnected) return;
-    memberTracker.syncOfflineChanges(wa.getSock()).catch(() => {});
+    memberTracker.syncOfflineChanges(wa.getSock()).catch((e) => console.error('[MEMBER SYNC]', e.message));
   }, 1800000);
 
   // Sync Outreach Google Form responses every 2 minutes so Todays Calls Status updates promptly
   setInterval(() => {
     if (state.settings.EMERGENCY_STOP === 'TRUE') return;
-    outreachMaster.syncFormResponsesAndReport({ sendNotice: null, sendReport: false, onPositiveAlert: (html) => telegram.sendTopicAlert('outreach', html) }).catch(() => {});
+    outreachMaster.syncFormResponsesAndReport({ sendNotice: null, sendReport: false, onPositiveAlert: (html) => telegram.sendTopicAlert('outreach', html) }).catch((e) => console.error('[FORM SYNC]', e.message));
   }, 120000);
 
   setInterval(() => {
@@ -321,12 +330,7 @@ function setupCrons() {
     google.processRetryQueue(wa.sendControlMsg).catch(console.error);
   }, 120000);
 
-  // Keep Render awake 24/7 so overnight WhatsApp poll votes are never missed
-  if (RENDER_EXTERNAL_URL) {
-    setInterval(() => {
-      fetch(`${RENDER_EXTERNAL_URL}/health`).catch(() => {});
-    }, 600000);
-  }
+
 }
 
 async function main() {
@@ -360,8 +364,6 @@ async function gracefulShutdown(sig) {
   console.log(`[SHUTDOWN] ${sig} received, closing services cleanly...`);
   try { telegram.stopTelegram(); } catch {}
   try { wa.stopWhatsApp(); } catch {}
-  if (!db.isDbReady()) {
-  }
   try { await db.closeDb(); } catch {}
   process.exit(0);
 }

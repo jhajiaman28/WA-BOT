@@ -1,102 +1,28 @@
 const google = require('./google');
-const { state } = require('./state');
 const { formatISTDate, getISTNow, RENDER_EXTERNAL_URL } = require('./config');
+const {
+  getOutreachSheetId,
+  getDashboardSheetId,
+  last10,
+  escHtml,
+  isSameCalendarDate,
+  shortEventLabel,
+  buildPrefilledFormUrl,
+} = require('./utils');
 
 const ADMIN_KEY = (process.env.OUTREACH_ADMIN_KEY || 'vsc2026cw').trim();
-const DEFAULT_OUTREACH_SHEET_ID = '1PhV_QxyRAt1CkMr1CHRndl8DkAZMueId5vq221R6H9g';
-const DEFAULT_DASHBOARD_SHEET_ID = '1VDxAor3uOcIVAi37DVgqOMiGMUBlAS8d5qH_N90rYtU';
-
-const PREFILL_FORM_BASE = 'https://docs.google.com/forms/d/e/1FAIpQLSe_4q9W81s42rW52hR2X5421wA1jA8dK559zR6P99Q7r832Xg/viewform?usp=pp_url';
 
 let webCache = { fetchedAt: 0, todays: [], master: [], forms: [] };
 let lastOnDemandSyncAt = 0;
 
-function getOutreachSheetId() {
-  return state.settings.OUTREACH_MASTER_SHEET_ID || DEFAULT_OUTREACH_SHEET_ID;
-}
-
-function getDashboardSheetId() {
-  return state.settings.OUTREACH_DASHBOARD_SHEET_ID || DEFAULT_DASHBOARD_SHEET_ID;
-}
-
 function getBaseUrl() {
-  return (process.env.RENDER_EXTERNAL_URL || RENDER_EXTERNAL_URL || 'https://wa-bot-kuhh.onrender.com').replace(/\/$/, '');
+  return (RENDER_EXTERNAL_URL || 'https://wa-bot-kuhh.onrender.com').replace(/\/$/, '');
 }
 
 function getAdminUrl() {
   return `${getBaseUrl()}/admin?key=${encodeURIComponent(ADMIN_KEY)}`;
 }
 
-function last10(raw = '') {
-  const d = String(raw || '').replace(/\.0$/, '').replace(/\D/g, '');
-  return d.length >= 10 ? d.slice(-10) : '';
-}
-
-function escHtml(s = '') {
-  return String(s || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-function isSameCalendarDate(rawVal = '', targetDDMMYY = '') {
-  const s = String(rawVal || '').trim();
-  if (!s || !targetDDMMYY) return false;
-  const tp = targetDDMMYY.split('/');
-  if (tp.length !== 3) return false;
-  const td = Number(tp[0]);
-  const tm = Number(tp[1]);
-  const ty = tp[2].length === 2 ? 2000 + Number(tp[2]) : Number(tp[2]);
-  if (s.includes(targetDDMMYY)) return true;
-  const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-  if (iso) return Number(iso[1]) === ty && Number(iso[2]) === tm && Number(iso[3]) === td;
-  const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);
-  if (!m) return false;
-  const a = Number(m[1]);
-  const b = Number(m[2]);
-  const y = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
-  if (y !== ty) return false;
-  return (a === td && b === tm) || (a === tm && b === td);
-}
-
-function shortEventLabel(raw = '') {
-  const s = String(raw || '').trim();
-  if (!s) return 'General';
-  const low = s.toLowerCase();
-  if (low.includes('atal ghat')) return 'Atal Ghat Priority';
-  if (low.includes('sanjay van')) return 'Sanjay Van';
-  if (low.includes('readspace')) return 'ReadSpace';
-  if (low.includes('csjm')) return 'CSJM Meet';
-  if (low.includes('hbtu')) return 'HBTU';
-  if (low.includes('pharma')) return 'Pharma Dept';
-  if (low.includes('law')) return 'Law Dept';
-  if (low.includes('medicos')) return 'Medicos';
-  if (low.includes('climate countdown')) return 'Climate Countdown';
-  if (low.includes('climate within')) return 'Climate Within';
-  if (low.includes('vsc')) return 'VSC';
-  return s.split(',')[0].trim().slice(0, 24);
-}
-
-function buildPrefilledFormUrl({ caller = '', name = '', phone = '', event = '' }) {
-  const base = state.settings.OUTREACH_FORM_PREFILL_URL || PREFILL_FORM_BASE;
-  const sep = base.includes('?') ? '&' : '?';
-  const params = new URLSearchParams();
-  if (caller) params.set('entry.1111111111', caller);
-  if (name) params.set('entry.2222222222', name);
-  if (phone) params.set('entry.3333333333', phone);
-  if (event) params.set('entry.4444444444', event);
-  // Use outreachMaster's exact entry IDs if stored in settings
-  const formUrl = state.settings.OUTREACH_FORM_URL || '';
-  if (formUrl && formUrl.includes('entry.')) {
-    return formUrl
-      .replace(/\{CALLER\}/g, encodeURIComponent(caller))
-      .replace(/\{NAME\}/g, encodeURIComponent(name))
-      .replace(/\{PHONE\}/g, encodeURIComponent(phone))
-      .replace(/\{EVENT\}/g, encodeURIComponent(event));
-  }
-  return `${base}${sep}${params.toString()}`;
-}
 
 function classifyResponse(resp = '', status = '') {
   const r = String(resp || '').toLowerCase();
@@ -565,7 +491,7 @@ async function renderAdminPage({ forceRefresh = false, syncFn = null } = {}) {
           <button class="rbtn act-no" onclick="doReview(${it.rowNum},'${it.phone}','dnc')">❌ DNC</button>
           <button class="rbtn" onclick="doReview(${it.rowNum},'${it.phone}','clear')">🔓 Clear</button>
           <a class="rbtn" style="text-decoration:none;" href="tel:${it.phone}">📞</a>
-          <a class="rbtn" style="text-decoration:none;color:#16a34a;" href="https://wa.me/91${it.phone}" target="_blank">💬</a>
+          <a class="rbtn" style="text-decoration:none;color:#16a34a;" href="https://wa.me/91${it.phone}" target="_blank" rel="noreferrer">💬</a>
         </div>
       </div>`;
       }).join('')
@@ -631,8 +557,8 @@ async function renderAdminPage({ forceRefresh = false, syncFn = null } = {}) {
     </div>
     <div class="top-btns">
       <a class="tbtn" href="/admin?key=${encodeURIComponent(ADMIN_KEY)}&refresh=1">↻ Sync</a>
-      <a class="tbtn" href="/calls" target="_blank">Calls ↗</a>
-      <a class="tbtn" href="https://docs.google.com/spreadsheets/d/${masterId}/edit" target="_blank">Master ↗</a>
+      <a class="tbtn" href="/calls" target="_blank" rel="noreferrer">Calls ↗</a>
+      <a class="tbtn" href="https://docs.google.com/spreadsheets/d/${masterId}/edit" target="_blank" rel="noreferrer">Master ↗</a>
     </div>
   </div>
 </div>

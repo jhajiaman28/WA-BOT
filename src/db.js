@@ -10,6 +10,14 @@ const authCache = new Map();
 const lidCache = new Map(); // lid -> { phone, waName, sourceGroup }
 const sentMsgRamCache = new Map(); // msgId -> proto message object (capped at 2000)
 
+function setCapped(map, key, val, max = 5000) {
+  map.set(key, val);
+  if (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+}
+
 async function initDb() {
   if (!DATABASE_URL) {
     console.warn('[DB] DATABASE_URL not set. Falling back to legacy local/sheet auth mode.');
@@ -95,7 +103,7 @@ async function usePostgresAuthState(prefix = 'primary') {
   );
   for (const r of rows) {
     try {
-      authCache.set(r.key_id, JSON.parse(r.value, BufferJSON.reviver));
+      setCapped(authCache, r.key_id, JSON.parse(r.value, BufferJSON.reviver));
     } catch (e) {
       console.error(`[DB Auth] Corrupt key ${r.key_id}:`, e.message);
     }
@@ -104,7 +112,7 @@ async function usePostgresAuthState(prefix = 'primary') {
 
   const writeKey = async (fullKey, data) => {
     const serialized = JSON.stringify(data, BufferJSON.replacer);
-    authCache.set(fullKey, data);
+    setCapped(authCache, fullKey, data);
     await pool.query(
       `INSERT INTO wa_auth_keys (key_id, value, updated_at)
        VALUES ($1, $2, NOW())
@@ -225,7 +233,7 @@ async function loadLidMapIntoMemory() {
   lidCache.clear();
   for (const r of rows) {
     if (r.lid) {
-      lidCache.set(r.lid, {
+      setCapped(lidCache, r.lid, {
         phone: r.phone || '',
         waName: r.wa_name || '',
         sourceGroup: r.source_group || '',
@@ -252,7 +260,7 @@ async function upsertLidMap(rawLid, rawPhone = '', waName = '', sourceGroup = ''
     return; // No change — skip DB write
   }
 
-  lidCache.set(lid, { phone: nextPhone, waName: nextName, sourceGroup: nextGroup });
+  setCapped(lidCache, lid, { phone: nextPhone, waName: nextName, sourceGroup: nextGroup });
   if (!dbReady || !pool) return;
   try {
     await pool.query(

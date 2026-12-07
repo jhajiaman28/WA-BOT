@@ -269,7 +269,7 @@ async function processIncomingMessage({ sock, chatJid, senderJid, text, quotedId
     const argJid = text.trim().split(/\s+/)[1]?.replace(/[.,;]+$/, '') || '';
     const targetJid = argJid ? (argJid.includes('@') ? argJid : `${argJid}@g.us`) : chatJid;
     await saveSetting('POLL_CONTROL_JID', targetJid, 'Poll Control Group JID');
-    try { const q = require('./quiz'); if (q.setPollControlJid) await q.setPollControlJid(targetJid); } catch {}
+    try { const q = require('./quiz'); if (q.setPollControlJid) await q.setPollControlJid(targetJid); else console.warn('[QUIZ] setPollControlJid not implemented'); } catch (e) { console.error('[QUIZ]', e.message); }
     const sent = await sock.sendMessage(chatJid, { text: `✅ Poll Control Group set to \`${targetJid}\`.` });
     if (sent?.key?.id) state.sentMsgIds.add(sent.key.id);
     return;
@@ -442,14 +442,16 @@ async function processIncomingMessage({ sock, chatJid, senderJid, text, quotedId
     }
     const rows = await google.getRows(MASTER_SHEET_ID, 'Templates!A2:E').catch(() => []);
     let maxVer = 0;
+    const oldUpdates = [];
     for (let i = 0; i < rows.length; i++) {
       if ((rows[i][0] || '').trim().toLowerCase() === nickname.toLowerCase()) {
         maxVer = Math.max(maxVer, Number(rows[i][2] || 1));
         if ((rows[i][3] || '').toUpperCase() === 'ACTIVE') {
-          await google.updateRange(MASTER_SHEET_ID, `Templates!D${i + 2}`, [['OLD']], 'RAW');
+          oldUpdates.push({ range: `Templates!D${i + 2}`, values: [['OLD']] });
         }
       }
     }
+    if (oldUpdates.length) await google.batchUpdateValues(MASTER_SHEET_ID, oldUpdates, 'RAW');
     const newVer = maxVer + 1;
     await google.appendRow(MASTER_SHEET_ID, 'Templates', [nickname, body, String(newVer), 'ACTIVE', formatISTTimestamp()]);
     await loadMasterState();

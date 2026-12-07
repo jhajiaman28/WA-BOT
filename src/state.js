@@ -283,7 +283,6 @@ module.exports = {
   state,
   loadMasterState,
   saveSetting,
-  extractPromptKey,
   setPendingPrompt,
   deletePendingPrompt,
   registerMember,
@@ -291,6 +290,5 @@ module.exports = {
   saveActivePoll,
   isFullAuthority,
   isAuthorized,
-  pushChatHistory,
   isPaused,
 };

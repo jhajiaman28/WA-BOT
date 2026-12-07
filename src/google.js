@@ -118,33 +118,7 @@ async function processRetryQueue(notifyFn) {
 }
 
 
-async function createTrackerSpreadsheet(title) {
-  if (APPS_SCRIPT_URL && APPS_SCRIPT_SECRET) {
-    const groupName = String(title || '').replace(/^Members\s*-\s*/i, '').trim() || title;
-    const res = await fetch(APPS_SCRIPT_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ secret: APPS_SCRIPT_SECRET, action: 'clone_tracker', groupName }),
-      redirect: 'follow',
-    });
-    const data = await res.json().catch(() => null);
-    if (data?.ok && data?.sheetId) return data.sheetId;
-    throw new Error(`Apps Script clone failed: ${data?.error || res.status}`);
-  }
-  throw new Error('Configure APPS_SCRIPT_URL & APPS_SCRIPT_SECRET or pass an existing Google Sheet URL.');
-}
 
-async function createTabIfMissing(spreadsheetId, tabName) {
-  const sheets = initSheetsClient();
-  const meta = await sheets.spreadsheets.get({ spreadsheetId, fields: 'sheets.properties.title' });
-  const exists = meta.data.sheets.some((s) => s.properties.title === tabName);
-  if (!exists) {
-    await sheets.spreadsheets.batchUpdate({
-      spreadsheetId,
-      requestBody: { requests: [{ addSheet: { properties: { title: tabName } } }] },
-    });
-  }
-}
 
 async function rewriteTab(spreadsheetId, tabName, headers, rows, valueInputOption = 'RAW') {
   const sheets = initSheetsClient();
@@ -155,56 +129,7 @@ async function rewriteTab(spreadsheetId, tabName, headers, rows, valueInputOptio
 }
 
 
-async function renameSpreadsheetIfUntitled(spreadsheetId, newTitle) {
-  const sheets = initSheetsClient();
-  const meta = await sheets.spreadsheets.get({ spreadsheetId, fields: 'properties.title' });
-  const cur = (meta.data.properties?.title || '').trim();
-  if (!cur || cur.toLowerCase().startsWith('untitled')) {
-    await sheets.spreadsheets.batchUpdate({
-      spreadsheetId,
-      requestBody: {
-        requests: [{ updateSpreadsheetProperties: { properties: { title: newTitle }, fields: 'title' } }],
-      },
-    });
-  }
-}
 
-async function formatTrackerSheet(spreadsheetId) {
-  const sheets = initSheetsClient();
-  const meta = await sheets.spreadsheets.get({ spreadsheetId, fields: 'sheets.properties' });
-  const requests = [];
-  for (const s of meta.data.sheets || []) {
-    const { sheetId, title } = s.properties;
-    if (title !== 'Current_Members' && title !== 'Exited_Members') continue;
-    requests.push(
-      {
-        updateSheetProperties: {
-          properties: { sheetId, gridProperties: { frozenRowCount: 1 } },
-          fields: 'gridProperties.frozenRowCount',
-        },
-      },
-      {
-        repeatCell: {
-          range: { sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 5 },
-          cell: {
-            userEnteredFormat: {
-              backgroundColor: { red: 0.06, green: 0.46, blue: 0.43 },
-              textFormat: { bold: true, foregroundColor: { red: 1, green: 1, blue: 1 } },
-              verticalAlignment: 'MIDDLE',
-            },
-          },
-          fields: 'userEnteredFormat(backgroundColor,textFormat,verticalAlignment)',
-        },
-      },
-      {
-        autoResizeDimensions: {
-          dimensions: { sheetId, dimension: 'COLUMNS', startIndex: 0, endIndex: 5 },
-        },
-      }
-    );
-  }
-  if (requests.length) await sheets.spreadsheets.batchUpdate({ spreadsheetId, requestBody: { requests } });
-}
 
 
 async function formatTodaysCallsTab(spreadsheetId, dataRows = [], tabName = 'Todays Calls') {
@@ -439,11 +364,7 @@ module.exports = {
   insertColumnAt,
   safeExecute,
   processRetryQueue,
-  createTrackerSpreadsheet,
-  createTabIfMissing,
   rewriteTab,
-  renameSpreadsheetIfUntitled,
-  formatTrackerSheet,
   formatTodaysCallsTab,
   getRetryCount: () => retryQueue.length,
 };
