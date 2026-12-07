@@ -149,7 +149,7 @@ async function handlePipelineReaction({ chatJid, targetMsgId, emoji, reviewerNam
       const saved = await dbRef.getQuizMsgMap(targetMsgId);
       if (saved?.kind === 'post_selection') orig = saved.payload;
     }
-    if (!orig) return true;
+    if (!orig) { console.log(`[QUIZ:Reaction] Unmatched targetMsgId=${targetMsgId} in Post Selection`); return true; }
     const res = await submitCandidatePost(sheets, {
       senderName: orig.senderName,
       topic: orig.topic,
