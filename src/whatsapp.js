@@ -534,6 +534,29 @@ async function startWhatsApp({ manual = false } = {}) {
             );
             const finalOpts = selectedNames.length ? selectedNames : ['__UNVOTE__'];
             await gita.handleVote({ poll, voterJid, pushName: msg.pushName || '', selectedOptions: finalOpts, sendControlMsg });
+            continue;
+          }
+
+          const quizPoll = await db.getQuizActivePoll(pollId);
+          if (quizPoll && quizPoll.secret) {
+            try {
+              const { decrypted, voterJid } = tryDecryptVote(pu, msg, quizPoll);
+              const selectedHashes = (decrypted?.selectedOptions || []).map((b) => Buffer.from(b).toString('hex'));
+              const selectedNames = (quizPoll.options || []).filter((opt) =>
+                selectedHashes.includes(crypto.createHash('sha256').update(opt).digest('hex'))
+              );
+              const finalOpts = selectedNames.length ? selectedNames : ['__UNVOTE__'];
+              const resolvedPhone = voterJid.includes('@lid') ? db.getPhoneForLid(voterJid) : '';
+              await quiz.handleQuizVote({
+                poll: quizPoll,
+                voterJid,
+                resolvedPhone,
+                pushName: msg.pushName || '',
+                selectedOptions: finalOpts,
+              });
+            } catch (e) {
+              console.warn('[Quiz Vote Decrypt Skip]', e.message);
+            }
           }
           continue;
         }
@@ -590,6 +613,16 @@ async function startWhatsApp({ manual = false } = {}) {
           continue;
         }
 
+        const handledPipeline = await quiz.handlePipelineMessage({
+          chatJid,
+          msgId: msg.key.id,
+          senderName: msg.pushName || '',
+          text,
+          quotedId,
+          sendPollAlert: (html) => telegram.sendTopicAlert('poll', html),
+        });
+        if (handledPipeline) continue;
+
         await processIncomingMessage({
           sock,
           chatJid,
@@ -644,7 +677,36 @@ async function startWhatsApp({ manual = false } = {}) {
           }
 
           const poll = state.activePolls.get(key.id);
-          if (!poll) continue;
+          if (!poll) {
+            const quizPoll = await db.getQuizActivePoll(key.id);
+            if (!quizPoll) continue;
+            const pollMsg = await db.getSentMessage(key);
+            const agg = getAggregateVotesInPollMessage({
+              message: pollMsg || buildFallbackPollMsg(quizPoll),
+              pollUpdates: update.pollUpdates,
+            });
+            for (const u of update.pollUpdates) {
+              const rawVoter = u.pollUpdateMessageKey?.fromMe
+                ? sock.user?.id
+                : (u.pollUpdateMessageKey?.participant || u.pollUpdateMessageKey?.remoteJid);
+              const voterJid = jidNormalizedUser(rawVoter);
+              const voterPhone = normalizePhone(voterJid);
+              const votedOption = agg.find((a) =>
+                a.voters.some((v) => v === voterJid || (voterPhone && normalizePhone(v) === voterPhone))
+              )?.name;
+              if (votedOption) {
+                const resolvedPhone = voterJid.includes('@lid') ? db.getPhoneForLid(voterJid) : '';
+                await quiz.handleQuizVote({
+                  poll: quizPoll,
+                  voterJid,
+                  resolvedPhone,
+                  pushName: '',
+                  selectedOptions: [votedOption],
+                });
+              }
+            }
+            continue;
+          }
           const pollMsg = await db.getSentMessage(key);
           const agg = getAggregateVotesInPollMessage({
             message: pollMsg || buildFallbackPollMsg(poll),
@@ -667,6 +729,29 @@ async function startWhatsApp({ manual = false } = {}) {
         }
       } catch (err) {
         console.error('[WA Update Error]', err.message);
+      }
+    }
+  });
+
+  sock.ev.on('messages.reaction', async (reactions) => {
+    for (const r of reactions) {
+      try {
+        if (state.settings.EMERGENCY_STOP === 'TRUE') continue;
+        const chatJid = r.key?.remoteJid;
+        const targetMsgId = r.key?.id;
+        const emoji = r.reaction?.text || '';
+        if (!chatJid || !targetMsgId || !emoji) continue;
+        const reviewerJid = r.reaction?.key?.participant || r.reaction?.key?.remoteJid || '';
+        const reviewerName = db.getNameForLid(reviewerJid) || reviewerJid.split('@')[0] || 'Reviewer';
+        await quiz.handlePipelineReaction({
+          chatJid,
+          targetMsgId,
+          emoji,
+          reviewerName,
+          sendPollAlert: (html) => telegram.sendTopicAlert('poll', html),
+        });
+      } catch (err) {
+        console.error('[WA Reaction Error]', err.message);
       }
     }
   });
