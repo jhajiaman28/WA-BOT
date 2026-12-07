@@ -12,6 +12,14 @@ const {
   buildPrefilledFormUrl,
 } = require('./utils');
 
+function getOutreachControlJid() {
+  return state.settings.OUTREACH_CONTROL_JID || state.settings.CONTROL_GROUP_JID || '';
+}
+
+function getCallersGroupJid() {
+  return state.settings.CALLERS_GROUP_JID || '';
+}
+
 const MASTER_HEADERS = [
   'S. No.', 'Name', 'Phone', 'Primary_Group', 'All_Groups', 'Event / Source',
   'Member_Status', 'Role', 'College / Institute', 'Assigned_Caller', 'Call_Status',

@@ -19,11 +19,13 @@ function getSettingsSafe() {
 }
 
 function getOutreachSheetId() {
-  return getSettingsSafe().OUTREACH_MASTER_SHEET_ID || DEFAULT_MASTER_OUTREACH_ID;
+  const s = getSettingsSafe();
+  return s.MASTER_OUTREACH_SHEET_ID || s.OUTREACH_MASTER_SHEET_ID || DEFAULT_MASTER_OUTREACH_ID;
 }
 
 function getDashboardSheetId() {
-  return getSettingsSafe().OUTREACH_DASHBOARD_SHEET_ID || DEFAULT_TEAM_DASHBOARD_ID;
+  const s = getSettingsSafe();
+  return s.TEAM_DASHBOARD_SHEET_ID || s.OUTREACH_DASHBOARD_SHEET_ID || DEFAULT_TEAM_DASHBOARD_ID;
 }
 
 function last10(phone = '') {
