@@ -24,6 +24,8 @@ let initialized = false;
 // In-memory recent message maps for Post Selection & Review reaction tracking (capped at 500)
 const postSelectionMsgs = new Map(); // msgId -> { senderName, text, topic }
 const trackedPostMsgs = new Map();   // msgId -> postId
+const recentReactionKeys = new Map(); // dedupKey -> timestampMs (prevents upsert + messages.reaction double-fire)
+const inFlightReactions = new Set();  // serializes concurrent 1ms reaction events
 
 function rememberCapped(map, key, value, max = 500) {
   if (!key) return;
@@ -140,6 +142,19 @@ async function handlePipelineReaction({ chatJid, targetMsgId, emoji, reviewerNam
   const settings = sheets.getSettingsMap();
 
   const normEmoji = (e) => String(e || '').replace(/\uFE0F/g, '').trim();
+  const dedupKey = `${chatJid}:${targetMsgId}:${normEmoji(emoji)}`;
+  const now = Date.now();
+  const prevAt = recentReactionKeys.get(dedupKey);
+  if (inFlightReactions.has(dedupKey) || (prevAt && now - prevAt < 15000)) {
+    return true;
+  }
+  inFlightReactions.add(dedupKey);
+  recentReactionKeys.set(dedupKey, now);
+  if (recentReactionKeys.size > 500) {
+    const oldest = recentReactionKeys.keys().next().value;
+    if (oldest) recentReactionKeys.delete(oldest);
+  }
+  try {
   console.log(`[QUIZ:Reaction] ${groupLabel} | msg=${targetMsgId} | emoji=${emoji} | by=${reviewerName}`);
 
   // 1. Reaction in WA-Post Selection with ✅ selects the candidate post
@@ -196,6 +211,9 @@ async function handlePipelineReaction({ chatJid, targetMsgId, emoji, reviewerNam
     await sendPollAlert(body);
   }
   return true;
+  } finally {
+    inFlightReactions.delete(dedupKey);
+  }
 }
 
 async function runNightBeforeReadinessCheck({ db, sendPollAlert }) {

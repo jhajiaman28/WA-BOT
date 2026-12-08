@@ -91,3 +91,44 @@ test('unwrapBaileysMessage unwraps documentWithCaptionMessage', () => {
   const inner = unwrapBaileysMessage(raw);
   assert.equal(extractBaileysText(inner), 'Doc post text');
 });
+
+test('handlePipelineReaction deduplicates concurrent upsert + messages.reaction events', async () => {
+  const fs = require('node:fs');
+  const { LOCAL_MIRROR_PATH, PIPELINE_GROUPS } = require('../src/quiz/config');
+  const quiz = require('../src/quiz');
+  const hadMirror = fs.existsSync(LOCAL_MIRROR_PATH);
+  const prevMirror = hadMirror ? fs.readFileSync(LOCAL_MIRROR_PATH, 'utf8') : null;
+  try {
+    const msgId = `TEST_MSG_${Date.now()}`;
+    const chatJid = PIPELINE_GROUPS.POST_SELECTION;
+    await quiz.handlePipelineMessage({
+      chatJid,
+      msgId,
+      senderName: 'TestSender',
+      text: `Unique Test Post ${Date.now()}`,
+      quotedId: null,
+      sendPollAlert: async () => {},
+    });
+    const alerts = [];
+    await Promise.all([
+      quiz.handlePipelineReaction({
+        chatJid,
+        targetMsgId: msgId,
+        emoji: '✅',
+        reviewerName: 'Amit kr.maurya',
+        sendPollAlert: async (h) => alerts.push(h),
+      }),
+      quiz.handlePipelineReaction({
+        chatJid,
+        targetMsgId: msgId,
+        emoji: '✅',
+        reviewerName: '919876543210',
+        sendPollAlert: async (h) => alerts.push(h),
+      }),
+    ]);
+    assert.equal(alerts.length, 1);
+  } finally {
+    if (hadMirror && prevMirror !== null) fs.writeFileSync(LOCAL_MIRROR_PATH, prevMirror);
+    else if (!hadMirror && fs.existsSync(LOCAL_MIRROR_PATH)) fs.unlinkSync(LOCAL_MIRROR_PATH);
+  }
+});
