@@ -816,6 +816,9 @@ async function _assignCallsToSingleCallerImpl({ callerQuery, count = null, sendG
     const isAdminRecall = review.includes('🔁') && (nextNum === null || nextNum <= todayNum);
     const isNew = status === 'Not Called';
     if (!isNew && !isAdminRecall) continue;
+    const refDay = refDate.getDay(); // 0=Sun..6=Sat
+    const focusAllowsGsvm = focusKeywords.some((k) => /gsvm|medicos?|p2|q2|r2|s2|t2|u2|v2/i.test(k));
+    if (refDay >= 1 && refDay <= 4 && !focusAllowsGsvm && isMedicosBatchContact(r)) continue;
     if (!callerCanTakeContact(caller, r)) continue;
 
     const hay = `${r[3]} ${r[4]} ${r[5]}`.toLowerCase();
@@ -1327,8 +1330,10 @@ async function _syncFormResponsesAndReportImpl({ sendNotice, sendReport = false,
     const sub = latestMap.get(p10);
     if (!sub) continue;
 
-    if (sub.name && (!r[1] || sub.name.toLowerCase() !== r[1].toLowerCase()) && sub.name !== '(Pending Name)') {
-      nameUpdates.push(`${r[1]} -> ${sub.name} (${r[2]})`);
+    const isTodaySub = isSameCalendarDate(sub.timestamp, todayStr) || isSameCalendarDate(sub.callDate, todayStr);
+    const isBlankOrPending = !r[1] || r[1] === '(Pending Name)';
+    if (sub.name && sub.name !== '(Pending Name)' && (isBlankOrPending || (isTodaySub && sub.name.toLowerCase() !== r[1].toLowerCase()))) {
+      nameUpdates.push(`${r[1] || '(blank)'} -> ${sub.name} (${r[2]})`);
       r[1] = sub.name;
     }
     if (sub.event && r[5] && sub.event.toLowerCase() !== r[5].toLowerCase()) {
@@ -1394,7 +1399,8 @@ async function _syncFormResponsesAndReportImpl({ sendNotice, sendReport = false,
       continue;
     }
     const subT = latestMap.get(p10);
-    if (subT?.name && subT.name !== '(Pending Name)' && subT.name.toLowerCase() !== (t[2] || '').toLowerCase()) {
+    const isTodayT = subT && (isSameCalendarDate(subT.timestamp, todayStr) || isSameCalendarDate(subT.callDate, todayStr));
+    if (isTodayT && subT.name && subT.name !== '(Pending Name)' && subT.name.toLowerCase() !== (t[2] || '').toLowerCase()) {
       t[2] = subT.name;
       todaysUpdated++;
     }

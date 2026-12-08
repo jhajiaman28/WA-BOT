@@ -490,8 +490,6 @@ async function startWhatsApp({ manual = false } = {}) {
         const inner = msg.message.ephemeralMessage?.message
           || msg.message.deviceSentMessage?.message
           || msg.message.viewOnceMessage?.message
-          || msg.message.viewOnceMessageV2?.message
-          || msg.message.documentWithCaptionMessage?.message
           || msg.message;
 
 
@@ -612,13 +610,9 @@ async function startWhatsApp({ manual = false } = {}) {
           || inner.extendedTextMessage?.text
           || inner.imageMessage?.caption
           || inner.videoMessage?.caption
-          || inner.documentMessage?.caption
           || inner.editedMessage?.message?.protocolMessage?.editedMessage?.conversation
           || '';
         const chatJid = msg.key.remoteJid;
-        if (chatJid === state.settings.CONTROL_GROUP_JID || chatJid === quiz.getPostSelectionJid?.()) {
-          console.log('[QUIZ-RX]', { chatJid, fromMe: msg.key.fromMe, keys: Object.keys(inner), textLen: text.length });
-        }
         if (!text) continue;
 
         const senderJid = jidNormalizedUser(msg.key.fromMe ? sock.user?.id : (msg.key.participant || chatJid));
@@ -782,9 +776,6 @@ async function startWhatsApp({ manual = false } = {}) {
         if (!chatJid || !targetMsgId || !emoji) continue;
         const reviewerJid = r.reaction?.key?.participant || r.reaction?.key?.remoteJid || '';
         const reviewerName = db.getNameForLid(reviewerJid) || reviewerJid.split('@')[0] || 'Reviewer';
-        if (chatJid === state.settings.CONTROL_GROUP_JID || chatJid === quiz.getPostSelectionJid?.()) {
-          console.log('[QUIZ-RX-REACT]', { chatJid, targetMsgId, emoji, reviewerName });
-        }
         await quiz.handlePipelineReaction({
           chatJid,
           targetMsgId,
