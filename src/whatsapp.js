@@ -14,6 +14,7 @@ const {
 const pino = require('pino');
 const QRCode = require('qrcode');
 const { normalizePhone } = require('./config');
+const { unwrapBaileysMessage, extractBaileysText } = require('./utils');
 const db = require('./db');
 const google = require('./google');
 const { state , setPendingPrompt } = require('./state');

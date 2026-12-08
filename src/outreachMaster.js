@@ -801,6 +801,8 @@ async function _assignCallsToSingleCallerImpl({ callerQuery, count = null, sendG
   const focusMode = (state.settings.OUTREACH_FOCUS_MODE || '').toLowerCase();
   const focusRaw = (state.settings.OUTREACH_FOCUS_EVENT || '').toLowerCase();
   const focusKeywords = focusRaw.split(',').map((s) => s.trim()).filter(Boolean);
+  const refDay = getISTNow().getDay(); // 0=Sun..6=Sat
+  const focusAllowsGsvm = focusKeywords.some((k) => /gsvm|medicos?|p2|q2|r2|s2|t2|u2|v2/i.test(k));
 
   const masterRows = masterRowsRaw.map((row) => Array.from({ length: 16 }, (_, idx) => (row[idx] || '').trim()));
   const eligible = [];
@@ -816,8 +818,6 @@ async function _assignCallsToSingleCallerImpl({ callerQuery, count = null, sendG
     const isAdminRecall = review.includes('🔁') && (nextNum === null || nextNum <= todayNum);
     const isNew = status === 'Not Called';
     if (!isNew && !isAdminRecall) continue;
-    const refDay = refDate.getDay(); // 0=Sun..6=Sat
-    const focusAllowsGsvm = focusKeywords.some((k) => /gsvm|medicos?|p2|q2|r2|s2|t2|u2|v2/i.test(k));
     if (refDay >= 1 && refDay <= 4 && !focusAllowsGsvm && isMedicosBatchContact(r)) continue;
     if (!callerCanTakeContact(caller, r)) continue;
 
@@ -1023,6 +1023,8 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice, targetDateOb
   const focusMode = (state.settings.OUTREACH_FOCUS_MODE || '').toLowerCase();
   const focusRaw = (state.settings.OUTREACH_FOCUS_EVENT || '').toLowerCase();
   const focusKeywords = focusRaw.split(',').map((s) => s.trim()).filter(Boolean);
+  const refDay = refDate.getDay(); // 0=Sun..6=Sat
+  const focusAllowsGsvm = focusKeywords.some((k) => /gsvm|medicos?|p2|q2|r2|s2|t2|u2|v2/i.test(k));
 
   const masterRows = masterRowsRaw.map((row) => Array.from({ length: 16 }, (_, idx) => (row[idx] || '').trim()));
   const eligible = [];
@@ -1043,6 +1045,7 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice, targetDateOb
     const isAdminRecall = review.includes('🔁') && (nextNum === null || nextNum <= todayNum);
     const isNew = status === 'Not Called';
     if (!isNew && !isAdminRecall) continue;
+    if (refDay >= 1 && refDay <= 4 && !focusAllowsGsvm && isMedicosBatchContact(r)) continue;
 
     const hay = `${r[3]} ${r[4]} ${r[5]}`.toLowerCase();
     const matchIdx = focusKeywords.length ? focusKeywords.findIndex((k) => hay.includes(k)) : -1;
