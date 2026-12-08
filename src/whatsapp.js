@@ -487,10 +487,14 @@ async function startWhatsApp({ manual = false } = {}) {
         if (!msg.message) continue;
         harvestLidFromMessage(msg);
 
-        const inner = msg.message.ephemeralMessage?.message
-          || msg.message.deviceSentMessage?.message
-          || msg.message.viewOnceMessage?.message
-          || msg.message;
+        const inner = unwrapBaileysMessage(msg.message);
+        const rxChat = msg.key?.remoteJid || '';
+        const isAudienceChat = rxChat === '120363410303663627@g.us' || rxChat === '120363405207081489@g.us';
+        if (rxChat.endsWith('@g.us') && !isAudienceChat && !state.sentMsgIds.has(msg.key.id)) {
+          const rawKeys = Object.keys(msg.message || {}).join(',');
+          const innerKeys = Object.keys(inner || {}).join(',');
+          console.log(`[RX-GROUP] chat=${rxChat} id=${msg.key.id} fromMe=${Boolean(msg.key.fromMe)} raw=[${rawKeys}] inner=[${innerKeys}]`);
+        }
 
 
         if (inner.pollCreationMessage || inner.pollCreationMessageV3) {
@@ -606,17 +610,17 @@ async function startWhatsApp({ manual = false } = {}) {
 
         if (state.sentMsgIds.has(msg.key.id)) continue;
 
-        const text = inner.conversation
-          || inner.extendedTextMessage?.text
-          || inner.imageMessage?.caption
-          || inner.videoMessage?.caption
-          || inner.editedMessage?.message?.protocolMessage?.editedMessage?.conversation
-          || '';
+        const text = extractBaileysText(inner);
         const chatJid = msg.key.remoteJid;
         if (!text) continue;
 
         const senderJid = jidNormalizedUser(msg.key.fromMe ? sock.user?.id : (msg.key.participant || chatJid));
-        const quotedId = inner.extendedTextMessage?.contextInfo?.stanzaId || msg.message.extendedTextMessage?.contextInfo?.stanzaId || null;
+        const quotedId = inner.extendedTextMessage?.contextInfo?.stanzaId
+          || inner.imageMessage?.contextInfo?.stanzaId
+          || inner.videoMessage?.contextInfo?.stanzaId
+          || inner.documentMessage?.contextInfo?.stanzaId
+          || msg.message.extendedTextMessage?.contextInfo?.stanzaId
+          || null;
 
         // Structured logging for all 3 control groups
         const callersJid = outreachMaster.getCallersGroupJid?.();
@@ -773,6 +777,9 @@ async function startWhatsApp({ manual = false } = {}) {
         const chatJid = r.key?.remoteJid;
         const targetMsgId = r.key?.id;
         const emoji = r.reaction?.text || '';
+        if (chatJid && chatJid.endsWith('@g.us')) {
+          console.log(`[RX-REACT] event=messages.reaction chat=${chatJid} target=${targetMsgId} emoji=${emoji}`);
+        }
         if (!chatJid || !targetMsgId || !emoji) continue;
         const reviewerJid = r.reaction?.key?.participant || r.reaction?.key?.remoteJid || '';
         const reviewerName = db.getNameForLid(reviewerJid) || reviewerJid.split('@')[0] || 'Reviewer';
@@ -870,4 +877,3 @@ module.exports = {
   getSock: () => sock,
   getStatus: () => ({ isConnected, latestQRDataUrl, lastDisconnectCode, reconnectAttempts, reconnectPaused }),
 };
-

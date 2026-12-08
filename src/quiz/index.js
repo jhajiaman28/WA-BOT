@@ -149,7 +149,10 @@ async function handlePipelineReaction({ chatJid, targetMsgId, emoji, reviewerNam
       const saved = await dbRef.getQuizMsgMap(targetMsgId);
       if (saved?.kind === 'post_selection') orig = saved.payload;
     }
-    if (!orig) return true;
+    if (!orig) {
+      console.warn(`[QUIZ:ReactionMiss] Post Selection ${emoji} on uncached msg=${targetMsgId} by=${reviewerName}`);
+      return true;
+    }
     const res = await submitCandidatePost(sheets, {
       senderName: orig.senderName,
       topic: orig.topic,
@@ -175,7 +178,10 @@ async function handlePipelineReaction({ chatJid, targetMsgId, emoji, reviewerNam
     const saved = await dbRef.getQuizMsgMap(targetMsgId);
     if (saved?.kind === 'tracked_post') postId = saved.payload?.postId;
   }
-  if (!postId) return true;
+  if (!postId) {
+    console.warn(`[QUIZ:ReactionMiss] ${groupLabel} ${emoji} on uncached msg=${targetMsgId} by=${reviewerName}`);
+    return true;
+  }
 
   const res = await handleEmojiReaction(sheets, {
     postId,

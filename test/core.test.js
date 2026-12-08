@@ -8,6 +8,8 @@ const {
   shortEventLabel,
   buildPrefilledFormUrl,
   FORM_ENTRIES,
+  unwrapBaileysMessage,
+  extractBaileysText,
 } = require('../src/utils');
 const { lintPostPackage } = require('../src/quiz/linter');
 
@@ -56,4 +58,36 @@ test('quiz linter catches missing morning/evening fields cleanly', () => {
   });
   assert.equal(bad.valid, false);
   assert.ok(bad.errors.length >= 2);
+});
+
+test('unwrapBaileysMessage unwraps nested deviceSent -> ephemeral -> viewOnceV2 image caption', () => {
+  const raw = {
+    deviceSentMessage: {
+      message: {
+        ephemeralMessage: {
+          message: {
+            viewOnceMessageV2: {
+              message: {
+                imageMessage: { caption: 'Post 15 caption' },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  const inner = unwrapBaileysMessage(raw);
+  assert.equal(extractBaileysText(inner), 'Post 15 caption');
+});
+
+test('unwrapBaileysMessage unwraps documentWithCaptionMessage', () => {
+  const raw = {
+    documentWithCaptionMessage: {
+      message: {
+        documentMessage: { caption: 'Doc post text' },
+      },
+    },
+  };
+  const inner = unwrapBaileysMessage(raw);
+  assert.equal(extractBaileysText(inner), 'Doc post text');
 });

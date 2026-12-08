@@ -98,6 +98,36 @@ function buildPrefilledFormUrl({ caller = '', name = '', phone = '', event = '' 
   return `${base}${sep}${params.toString()}`;
 }
 
+
+function unwrapBaileysMessage(rawMsg) {
+  let cur = rawMsg;
+  for (let i = 0; i < 6 && cur && typeof cur === 'object'; i++) {
+    const next = cur.ephemeralMessage?.message
+      || cur.deviceSentMessage?.message
+      || cur.viewOnceMessage?.message
+      || cur.viewOnceMessageV2?.message
+      || cur.viewOnceMessageV2Extension?.message
+      || cur.documentWithCaptionMessage?.message
+      || cur.editedMessage?.message?.protocolMessage?.editedMessage
+      || cur.editedMessage?.message;
+    if (!next) break;
+    cur = next;
+  }
+  return cur;
+}
+
+function extractBaileysText(inner) {
+  if (!inner || typeof inner !== 'object') return '';
+  return inner.conversation
+    || inner.extendedTextMessage?.text
+    || inner.imageMessage?.caption
+    || inner.videoMessage?.caption
+    || inner.documentMessage?.caption
+    || inner.buttonsResponseMessage?.selectedDisplayText
+    || inner.listResponseMessage?.title
+    || '';
+}
+
 module.exports = {
   DEFAULT_MASTER_OUTREACH_ID,
   DEFAULT_TEAM_DASHBOARD_ID,
@@ -110,4 +140,6 @@ module.exports = {
   isSameCalendarDate,
   shortEventLabel,
   buildPrefilledFormUrl,
+  unwrapBaileysMessage,
+  extractBaileysText,
 };
