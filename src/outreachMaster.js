@@ -111,7 +111,7 @@ const MALE_NAMES_EXACT = new Set([
   'amit', 'anand', 'animesh', 'ankit', 'ankur', 'ankush', 'anmol', 'ansh', 'anshuman', 'anuj',
   'anupam', 'anurag', 'arabind', 'arjun', 'arpan', 'arpit', 'arunesh', 'arush', 'aryan', 'aryansh',
   'ashish', 'ashraf', 'ashutosh', 'ashwani', 'atul', 'avdhesh', 'avinash', 'avnish', 'awdhesh', 'ayush',
-  'bhavesh', 'bhoopendra', 'bhuwan', 'chandan', 'deepak', 'devendra', 'devesh', 'dhananjay', 'dinesh', 'durgesh',
+  'bhavesh', 'bhoopendra', 'bittu', 'bhuwan', 'chandan', 'deepak', 'devendra', 'devesh', 'dhananjay', 'dinesh', 'durgesh',
   'gauransh', 'gaurav', 'gyan', 'hari', 'harsh', 'harshit', 'hassan', 'hemant', 'himanshu', 'imran',
   'ishan', 'ishant', 'jai', 'jatin', 'jignesh', 'jigyasu', 'joydeep', 'kaif', 'karan', 'kartikey',
   'khushal', 'kirtivan', 'krish', 'krishna', 'kshitij', 'kshitiz', 'kuldeep', 'kumar', 'kush', 'lakshya',
@@ -176,6 +176,23 @@ function genderPreferenceRank(callerGender, contactGender) {
   }
   return contactGender === 'U' ? 0 : 1;
 }
+
+function isOppositeGender(callerGender, contactGender) {
+  return (callerGender === 'F' && contactGender === 'M') || (callerGender === 'M' && contactGender === 'F');
+}
+
+function isOwnedByOtherActiveCaller(row, callerName, activeCallerNames) {
+  const prev = String(row[9] || '').trim().toLowerCase();
+  return Boolean(prev && prev !== String(callerName || '').trim().toLowerCase() && activeCallerNames.has(prev));
+}
+
+function isGitaMemberPhone(p10) {
+  if (!p10) return false;
+  return (state.members || []).some((m) => last10(m.phoneJid || '') === p10);
+}
+
+const recentSwapExclusions = new Map();
+
 
 
 function makeLogLinkFormula(url) {
@@ -798,11 +815,12 @@ async function _assignCallsToSingleCallerImpl({ callerQuery, count = null, sendG
   const alreadyPhones = new Set(todaysRowsRaw.map((r) => last10(r[3] || '')).filter(Boolean));
   const todayStr = formatISTDate();
   const todayNum = parseDateComparable(todayStr);
+  const refDate = getISTNow();
+  const activeCallerNames = new Set(parsed.map((c) => c.name.toLowerCase()));
+  const cgSingle = getCallerGender(caller.name);
   const focusMode = (state.settings.OUTREACH_FOCUS_MODE || '').toLowerCase();
   const focusRaw = (state.settings.OUTREACH_FOCUS_EVENT || '').toLowerCase();
   const focusKeywords = focusRaw.split(',').map((s) => s.trim()).filter(Boolean);
-  const refDay = getISTNow().getDay(); // 0=Sun..6=Sat
-  const focusAllowsGsvm = focusKeywords.some((k) => /gsvm|medicos?|p2|q2|r2|s2|t2|u2|v2/i.test(k));
 
   const masterRows = masterRowsRaw.map((row) => Array.from({ length: 16 }, (_, idx) => (row[idx] || '').trim()));
   const eligible = [];
@@ -818,8 +836,13 @@ async function _assignCallsToSingleCallerImpl({ callerQuery, count = null, sendG
     const isAdminRecall = review.includes('🔁') && (nextNum === null || nextNum <= todayNum);
     const isNew = status === 'Not Called';
     if (!isNew && !isAdminRecall) continue;
+    const refDay = refDate.getDay(); // 0=Sun..6=Sat
+    const focusAllowsGsvm = focusKeywords.some((k) => /gsvm|medicos?|p2|q2|r2|s2|t2|u2|v2/i.test(k));
     if (refDay >= 1 && refDay <= 4 && !focusAllowsGsvm && isMedicosBatchContact(r)) continue;
     if (!callerCanTakeContact(caller, r)) continue;
+    if (isGitaMemberPhone(p10)) continue;
+    if (isOwnedByOtherActiveCaller(r, caller.name, activeCallerNames)) continue;
+    if (isOppositeGender(cgSingle, inferContactGender(r[1]))) continue;
 
     const hay = `${r[3]} ${r[4]} ${r[5]}`.toLowerCase();
     const matchIdx = focusKeywords.length ? focusKeywords.findIndex((k) => hay.includes(k)) : -1;
@@ -833,7 +856,6 @@ async function _assignCallsToSingleCallerImpl({ callerQuery, count = null, sendG
     eligible.push({ rowIndex: i, row: r, p10, focusRank, sameCallerRank, callerPrioRank, recallRank });
   }
 
-  const cgSingle = getCallerGender(caller.name);
   eligible.sort((a, b) =>
     a.focusRank - b.focusRank
     || a.sameCallerRank - b.sameCallerRank
@@ -1023,8 +1045,6 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice, targetDateOb
   const focusMode = (state.settings.OUTREACH_FOCUS_MODE || '').toLowerCase();
   const focusRaw = (state.settings.OUTREACH_FOCUS_EVENT || '').toLowerCase();
   const focusKeywords = focusRaw.split(',').map((s) => s.trim()).filter(Boolean);
-  const refDay = refDate.getDay(); // 0=Sun..6=Sat
-  const focusAllowsGsvm = focusKeywords.some((k) => /gsvm|medicos?|p2|q2|r2|s2|t2|u2|v2/i.test(k));
 
   const masterRows = masterRowsRaw.map((row) => Array.from({ length: 16 }, (_, idx) => (row[idx] || '').trim()));
   const eligible = [];
@@ -1045,7 +1065,6 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice, targetDateOb
     const isAdminRecall = review.includes('🔁') && (nextNum === null || nextNum <= todayNum);
     const isNew = status === 'Not Called';
     if (!isNew && !isAdminRecall) continue;
-    if (refDay >= 1 && refDay <= 4 && !focusAllowsGsvm && isMedicosBatchContact(r)) continue;
 
     const hay = `${r[3]} ${r[4]} ${r[5]}`.toLowerCase();
     const matchIdx = focusKeywords.length ? focusKeywords.findIndex((k) => hay.includes(k)) : -1;
@@ -1084,12 +1103,16 @@ async function assignDailyCalls({ sendGroupMentionText, sendNotice, targetDateOb
   const restrictedPool = remainingQueue.filter((item) => isRestrictedContact(item.row));
   const generalPool = remainingQueue.filter((item) => !isRestrictedContact(item.row));
 
+  const activeCallerNamesAll = new Set(parsed.map((c) => c.name.toLowerCase()));
   const pickBestForCaller = (caller, candidates) => {
     const cg = getCallerGender(caller.name);
     let best = null;
     let bestScore = Infinity;
     for (const item of candidates) {
       if (usedIndices.has(item.rowIndex)) continue;
+      if (isGitaMemberPhone(last10(item.row[2]))) continue;
+      if (isOwnedByOtherActiveCaller(item.row, caller.name, activeCallerNamesAll)) continue;
+      if (isOppositeGender(cg, inferContactGender(item.row[1]))) continue;
       const gRank = genderPreferenceRank(cg, inferContactGender(item.row[1]));
       const score = item.priority * 10 + gRank;
       if (score < bestScore) {
@@ -1795,9 +1818,15 @@ async function swapCallerCalls({ callerQuery, selector = 'all', targetCallerQuer
     }
 
     // Mode 2: Replace matching pending call(s) with fresh eligible contacts
+    const nowMs = Date.now();
+    for (const [k, exp] of recentSwapExclusions.entries()) {
+      if (exp <= nowMs) recentSwapExclusions.delete(k);
+    }
     const excludedPhones = new Set(todayRows.map((r) => last10(r[3])).filter(Boolean));
+    for (const k of recentSwapExclusions.keys()) excludedPhones.add(k);
     for (const idx of matchIndices) {
       const oldP10 = last10(todayRows[idx][3]);
+      if (oldP10) recentSwapExclusions.set(oldP10, nowMs + 60 * 60 * 1000);
       const mRow = masterRows.find((m) => last10(m[2]) === oldP10);
       if (mRow && mRow[9].toLowerCase() === caller.name.toLowerCase()) mRow[9] = '';
     }
@@ -1818,6 +1847,10 @@ async function swapCallerCalls({ callerQuery, selector = 'all', targetCallerQuer
       const isAdminRecall = review.includes('🔁') && (nextNum === null || nextNum <= todayNum);
       if (status !== 'Not Called' && !isAdminRecall) continue;
       if (!callerCanTakeContact(caller, r)) continue;
+      if (isGitaMemberPhone(p10)) continue;
+      const activeCallerNamesSwap = new Set(parsed.map((c) => c.name.toLowerCase()));
+      if (isOwnedByOtherActiveCaller(r, caller.name, activeCallerNamesSwap)) continue;
+      if (isOppositeGender(getCallerGender(caller.name), inferContactGender(r[1]))) continue;
       const hay = `${r[3]} ${r[4]} ${r[5]}`.toLowerCase();
       const matchIdx = focusKeywords.length ? focusKeywords.findIndex((k) => hay.includes(k)) : -1;
       if (focusMode === 'sole' && focusKeywords.length && matchIdx < 0) continue;
@@ -1893,7 +1926,7 @@ async function setContactsHold({ query = '', hold = true }) {
     const matched = (q10 && last10(r[2]) === q10) || hay.includes(qLow);
     if (!matched) continue;
     if (hold) {
-      if (!r[15]) {
+      if (!isHeldContact(r[15])) {
         r[15] = '⏸️';
         changed++;
       }
@@ -1904,7 +1937,7 @@ async function setContactsHold({ query = '', hold = true }) {
   }
 
   if (!changed) {
-    return { ok: true, message: hold ? `No unreviewed contacts matched "${q}" to hold.` : `No held (⏸️) contacts matched "${q}" to unhold.` };
+    return { ok: true, message: hold ? `No active non-held contacts matched "${q}" to hold.` : `No held (⏸️) contacts matched "${q}" to unhold.` };
   }
   await google.rewriteTab(masterId, 'Master_Outreach', MASTER_HEADERS, masterRows);
 
@@ -2203,3 +2236,4 @@ module.exports = {
   checkKeywordGroupDiscovery,
   generateOutreachExportPdf,
 };
+
