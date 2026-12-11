@@ -62,39 +62,8 @@ async function initDb() {
     );
   `);
 
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS quiz_posters (
-      poster_key TEXT PRIMARY KEY,
-      post_id TEXT NOT NULL,
-      slot TEXT NOT NULL,
-      mime_type TEXT DEFAULT 'image/jpeg',
-      data_base64 TEXT NOT NULL,
-      dispatched_at TIMESTAMPTZ,
-      created_at TIMESTAMPTZ DEFAULT NOW()
-    );
-  `);
 
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS quiz_active_polls (
-      poll_msg_id TEXT PRIMARY KEY,
-      day_x TEXT NOT NULL,
-      post_id TEXT,
-      group_jid TEXT NOT NULL,
-      correct_option TEXT,
-      options_json TEXT NOT NULL,
-      secret TEXT,
-      created_at TIMESTAMPTZ DEFAULT NOW()
-    );
-  `);
 
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS quiz_msg_map (
-      msg_id TEXT PRIMARY KEY,
-      kind TEXT NOT NULL,
-      payload_json TEXT NOT NULL,
-      created_at TIMESTAMPTZ DEFAULT NOW()
-    );
-  `);
 
   await loadLidMapIntoMemory();
   dbReady = true;
@@ -304,118 +273,6 @@ function getNameForLid(rawLid) {
 }
 
 
-async function saveQuizPoster(postId, slot, buffer, mimeType = 'image/jpeg') {
-  if (!dbReady || !pool || !postId || !buffer) return false;
-  const key = `${String(postId).toUpperCase()}:${slot}`;
-  const b64 = Buffer.from(buffer).toString('base64');
-  await pool.query(
-    `INSERT INTO quiz_posters (poster_key, post_id, slot, mime_type, data_base64, dispatched_at, created_at)
-     VALUES ($1, $2, $3, $4, $5, NULL, NOW())
-     ON CONFLICT (poster_key) DO UPDATE SET
-       mime_type = EXCLUDED.mime_type,
-       data_base64 = EXCLUDED.data_base64,
-       dispatched_at = NULL,
-       created_at = NOW()`,
-    [key, String(postId).toUpperCase(), slot, mimeType, b64]
-  );
-  return true;
-}
-
-async function getQuizPoster(postId, slot) {
-  if (!dbReady || !pool || !postId) return null;
-  const key = `${String(postId).toUpperCase()}:${slot}`;
-  const { rows } = await pool.query('SELECT mime_type, data_base64 FROM quiz_posters WHERE poster_key = $1 LIMIT 1', [key]);
-  if (!rows.length) return null;
-  return { mimeType: rows[0].mime_type || 'image/jpeg', buffer: Buffer.from(rows[0].data_base64, 'base64') };
-}
-
-async function markQuizPostersDispatched(postId) {
-  if (!dbReady || !pool || !postId) return;
-  await pool.query('UPDATE quiz_posters SET dispatched_at = NOW() WHERE post_id = $1 AND dispatched_at IS NULL', [String(postId).toUpperCase()]);
-}
-
-async function pruneOldQuizPosters() {
-  if (!dbReady || !pool) return;
-  try {
-    const res = await pool.query(`DELETE FROM quiz_posters WHERE dispatched_at IS NOT NULL AND dispatched_at < NOW() - INTERVAL '48 hours'`);
-    if (res.rowCount) console.log(`[DB] Pruned ${res.rowCount} quiz poster(s) older than 48h post-dispatch.`);
-  } catch (e) {
-    console.error('[DB PruneQuizPosters Error]', e.message);
-  }
-}
-
-async function saveQuizActivePoll({ pollMsgId, dayX, postId, groupJid, correctOption, options, secret }) {
-  if (!dbReady || !pool || !pollMsgId) return;
-  await pool.query(
-    `INSERT INTO quiz_active_polls (poll_msg_id, day_x, post_id, group_jid, correct_option, options_json, secret, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
-     ON CONFLICT (poll_msg_id) DO UPDATE SET secret = EXCLUDED.secret, options_json = EXCLUDED.options_json`,
-    [pollMsgId, String(dayX), postId || '', groupJid, String(correctOption || ''), JSON.stringify(options || []), secret || '']
-  );
-}
-
-async function getQuizActivePoll(pollMsgId) {
-  if (!dbReady || !pool || !pollMsgId) return null;
-  const { rows } = await pool.query('SELECT * FROM quiz_active_polls WHERE poll_msg_id = $1 LIMIT 1', [pollMsgId]);
-  if (!rows.length) return null;
-  const r = rows[0];
-  let options = [];
-  try { options = JSON.parse(r.options_json || '[]'); } catch {}
-  return {
-    pollMsgId: r.poll_msg_id,
-    dayX: r.day_x,
-    postId: r.post_id,
-    groupJid: r.group_jid,
-    correctOption: r.correct_option,
-    options,
-    secret: r.secret || '',
-  };
-}
-
-async function pruneOldQuizPolls() {
-  if (!dbReady || !pool) return;
-  try {
-    const res = await pool.query(`DELETE FROM quiz_active_polls WHERE created_at < NOW() - INTERVAL '14 days'`);
-    if (res.rowCount) console.log(`[DB] Pruned ${res.rowCount} quiz active poll(s) older than 14d.`);
-  } catch (e) {
-    console.error('[DB PruneQuizPolls Error]', e.message);
-  }
-}
-
-
-async function saveQuizMsgMap(msgId, kind, payload) {
-  if (!dbReady || !pool || !msgId) return;
-  try {
-    await pool.query(
-      `INSERT INTO quiz_msg_map (msg_id, kind, payload_json, created_at)
-       VALUES ($1, $2, $3, NOW())
-       ON CONFLICT (msg_id) DO UPDATE SET kind = EXCLUDED.kind, payload_json = EXCLUDED.payload_json`,
-      [msgId, kind, JSON.stringify(payload)]
-    );
-  } catch (e) {
-    console.error('[DB SaveQuizMsgMap Error]', e.message);
-  }
-}
-
-async function getQuizMsgMap(msgId) {
-  if (!dbReady || !pool || !msgId) return null;
-  try {
-    const { rows } = await pool.query('SELECT kind, payload_json FROM quiz_msg_map WHERE msg_id = $1 LIMIT 1', [msgId]);
-    if (!rows.length) return null;
-    return { kind: rows[0].kind, payload: JSON.parse(rows[0].payload_json) };
-  } catch {
-    return null;
-  }
-}
-
-async function pruneOldQuizMsgMap() {
-  if (!dbReady || !pool) return;
-  try {
-    await pool.query(`DELETE FROM quiz_msg_map WHERE created_at < NOW() - INTERVAL '14 days'`);
-  } catch (e) {
-    console.error('[DB PruneQuizMsgMap Error]', e.message);
-  }
-}
 
 async function closeDb() {
   if (pool) {
@@ -437,15 +294,5 @@ module.exports = {
   getNameForLid,
   getLidCount: () => lidCache.size,
   getAuthKeyCount: () => authCache.size,
-  saveQuizPoster,
-  getQuizPoster,
-  markQuizPostersDispatched,
-  pruneOldQuizPosters,
-  saveQuizActivePoll,
-  getQuizActivePoll,
-  pruneOldQuizPolls,
-  saveQuizMsgMap,
-  getQuizMsgMap,
-  pruneOldQuizMsgMap,
 };
 

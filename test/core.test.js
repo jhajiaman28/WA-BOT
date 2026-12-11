@@ -11,7 +11,6 @@ const {
   unwrapBaileysMessage,
   extractBaileysText,
 } = require('../src/utils');
-const { lintPostPackage } = require('../src/quiz/linter');
 
 test('last10 extracts trailing 10 digits', () => {
   assert.equal(last10('+91 98765-43210'), '9876543210');
@@ -49,16 +48,6 @@ test('buildPrefilledFormUrl uses real Form ID and entry fields', () => {
   assert.ok(!url.includes('entry.1111111111'));
 });
 
-test('quiz linter catches missing morning/evening fields cleanly', () => {
-  const bad = lintPostPackage({
-    Topic: 'Gita Ch 2',
-    Question: 'Short?',
-    Options_JSON: '["A","B"]',
-    Correct_Option: 'A',
-  });
-  assert.equal(bad.valid, false);
-  assert.ok(bad.errors.length >= 2);
-});
 
 test('unwrapBaileysMessage unwraps nested deviceSent -> ephemeral -> viewOnceV2 image caption', () => {
   const raw = {
@@ -92,43 +81,3 @@ test('unwrapBaileysMessage unwraps documentWithCaptionMessage', () => {
   assert.equal(extractBaileysText(inner), 'Doc post text');
 });
 
-test('handlePipelineReaction deduplicates concurrent upsert + messages.reaction events', async () => {
-  const fs = require('node:fs');
-  const { LOCAL_MIRROR_PATH, PIPELINE_GROUPS } = require('../src/quiz/config');
-  const quiz = require('../src/quiz');
-  const hadMirror = fs.existsSync(LOCAL_MIRROR_PATH);
-  const prevMirror = hadMirror ? fs.readFileSync(LOCAL_MIRROR_PATH, 'utf8') : null;
-  try {
-    const msgId = `TEST_MSG_${Date.now()}`;
-    const chatJid = PIPELINE_GROUPS.POST_SELECTION;
-    await quiz.handlePipelineMessage({
-      chatJid,
-      msgId,
-      senderName: 'TestSender',
-      text: `Unique Test Post ${Date.now()}`,
-      quotedId: null,
-      sendPollAlert: async () => {},
-    });
-    const alerts = [];
-    await Promise.all([
-      quiz.handlePipelineReaction({
-        chatJid,
-        targetMsgId: msgId,
-        emoji: '✅',
-        reviewerName: 'Amit kr.maurya',
-        sendPollAlert: async (h) => alerts.push(h),
-      }),
-      quiz.handlePipelineReaction({
-        chatJid,
-        targetMsgId: msgId,
-        emoji: '✅',
-        reviewerName: '919876543210',
-        sendPollAlert: async (h) => alerts.push(h),
-      }),
-    ]);
-    assert.equal(alerts.length, 1);
-  } finally {
-    if (hadMirror && prevMirror !== null) fs.writeFileSync(LOCAL_MIRROR_PATH, prevMirror);
-    else if (!hadMirror && fs.existsSync(LOCAL_MIRROR_PATH)) fs.unlinkSync(LOCAL_MIRROR_PATH);
-  }
-});

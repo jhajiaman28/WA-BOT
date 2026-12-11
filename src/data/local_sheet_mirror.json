@@ -1,0 +1,163 @@
+{
+  "Post_Pipeline": [
+    [
+      "Post_ID",
+      "Mode",
+      "Topic",
+      "Source_Post",
+      "AddOn_Prompt",
+      "Stage",
+      "Revision_Count",
+      "Scheduled_Date",
+      "Day_X",
+      "Morning_Context",
+      "Question",
+      "Options_JSON",
+      "Correct_Option",
+      "Evening_Answer",
+      "Morning_Poster_Ref",
+      "Evening_Poster_Ref",
+      "Auto_Pick",
+      "Last_Updated"
+    ]
+  ],
+  "Quiz_Vote_Ledger": [
+    [
+      "Poll_ID",
+      "Day_X",
+      "Group_JID",
+      "Phone",
+      "Selected_Option",
+      "Is_Correct",
+      "Voted_At_IST"
+    ]
+  ],
+  "Participant_Names": [
+    [
+      "Phone",
+      "WhatsApp_Name",
+      "Clean_PDF_Name"
+    ]
+  ],
+  "Post_Selection_Log": [
+    [
+      "Date",
+      "Sender_Name",
+      "Post_Hash",
+      "Post_ID",
+      "Status"
+    ]
+  ],
+  "Review_Activity_Log": [
+    [
+      "Post_ID",
+      "Group_Name",
+      "Reviewer",
+      "Action",
+      "Timestamp_IST"
+    ]
+  ],
+  "Quiz_Archive": [
+    [
+      "Day_X",
+      "Date",
+      "Post_ID",
+      "Mode",
+      "Final_Theme",
+      "Unique_Voters",
+      "Correct_Pct",
+      "AI_Root_Cause"
+    ]
+  ],
+  "Admin_Permissions": [
+    [
+      "Phone_Number",
+      "Name",
+      "Role",
+      "Allowed_Channels",
+      "Allowed_Commands"
+    ]
+  ],
+  "Settings": [
+    [
+      "Key",
+      "Value",
+      "Description"
+    ],
+    [
+      "POLL_CONTROL_JID",
+      "120363430504586049@g.us",
+      "Default setting"
+    ],
+    [
+      "POST_SELECTION_JID",
+      "120363430745257415@g.us",
+      "Default setting"
+    ],
+    [
+      "EMERGENCY_STOP",
+      "FALSE",
+      "Default setting"
+    ],
+    [
+      "EVENT_PAUSED",
+      "FALSE",
+      "Default setting"
+    ],
+    [
+      "AUTO_FALLBACK",
+      "FALSE",
+      "Default setting"
+    ],
+    [
+      "LOW_QUEUE_THRESHOLD",
+      "3",
+      "Default setting"
+    ],
+    [
+      "TOP_SCORER_COUNT",
+      "5",
+      "Default setting"
+    ],
+    [
+      "DAY_X_ANCHOR_DATE",
+      "11/11/26",
+      "Default setting"
+    ],
+    [
+      "DAY_X_ANCHOR_NUM",
+      "33",
+      "Default setting"
+    ],
+    [
+      "EMOJI_APPROVE",
+      "✅",
+      "Default setting"
+    ],
+    [
+      "EMOJI_REVISION",
+      "🔄",
+      "Default setting"
+    ],
+    [
+      "EMOJI_HOLD",
+      "⏳",
+      "Default setting"
+    ],
+    [
+      "EMOJI_SCHEDULE",
+      "📅",
+      "Default setting"
+    ],
+    [
+      "EMOJI_SPARE",
+      "📦",
+      "Default setting"
+    ],
+    [
+      "EMOJI_AUTOPICK",
+      "⭐",
+      "Default setting"
+    ]
+  ]
+}

@@ -7,7 +7,6 @@ const dailyPosts = require('./categories/dailyPosts');
 const reminders = require('./reminders');
 const outreachMaster = require('./outreachMaster');
 const memberTracker = require('./memberTracker');
-const quiz = require('./quiz');
 const { generateTauntOption } = require('./ai');
 const { handleQuoteReply } = require('./commands');
 
@@ -299,23 +298,6 @@ const OUTREACH_HELP = `📞 <b>Outreach &amp; Callers Menu</b>
 /o_forward — Auto-forward 9:45 PM report <i>(e.g. /o_forward 98XXXXXXXX)</i>
 /o_clean — Archive exited rows`;
 
-const QUIZ_HELP = `📚 <b>Poll Preparation Menu</b>
-<i>Tap any command below (no # needed)</i>
-
-<b>📋 Queue &amp; Review</b>
-/q_status — Pipeline health &amp; queue summary
-/q_calendar — 7–14 day quiz schedule
-/q_preview — Preview post <i>(e.g. /q_preview P-01)</i>
-/q_contrib — Today's post selections &amp; duplicates
-/q_pending — Posts waiting for AI prep
-
-<b>⚙️ Actions &amp; Schedule</b>
-/q_save — Validate &amp; queue post <i>(e.g. /q_save P-01)</i>
-/q_promote — Move Spare to schedule <i>(e.g. /q_promote P-01)</i>
-/q_swap — Emergency swap <i>(e.g. /q_swap P-01)</i>
-/q_pdf — Generate weekly result PDF
-/q_sync — Reload Poll Master Sheet
-/q_backup — Snapshot queue in Sheet`;
 
 const TG_HELP = `🤖 <b>WA-BOT v2 — Control Plane</b>
 
@@ -328,9 +310,8 @@ const TG_HELP = `🤖 <b>WA-BOT v2 — Control Plane</b>
 /vidya — Vidya-Avidya poll
 /reminders — Inactive-member reminder check
 
-<b>📞 Outreach &amp; 📚 Poll Prep</b>
+<b>📞 Outreach</b>
 /outreach — Open clickable Outreach menu
-/quiz — Open clickable Poll Prep menu
 
 <b>📡 Groups &amp; System</b>
 /status — Live WhatsApp, DB &amp; LID health
@@ -338,7 +319,7 @@ const TG_HELP = `🤖 <b>WA-BOT v2 — Control Plane</b>
 /tracked — View tracked groups | /untrack
 /schedules — View active crons &amp; schedules
 /sync — Reload Master Sheet | /sync_votes
-/bind_topic — Bind Telegram topic <i>(outreach|poll|gita|system)</i>
+/bind_topic — Bind Telegram topic <i>(outreach|gita|system)</i>
 
 <b>🛡️ Safety &amp; WhatsApp Auth</b>
 /pause | /resume — Pause or resume schedules
@@ -917,33 +898,6 @@ async function handleCommand(chatId, rawText, threadId = null) {
     return;
   }
 
-  if (cmd === '/quiz') {
-    const rawQ = args.join(' ').trim();
-    if (!rawQ || rawQ.toLowerCase() === 'help' || rawQ.toLowerCase() === '#help') {
-      return reply(QUIZ_HELP);
-    }
-    const topicErr = checkWrongTopic(chatId, threadId, 'poll');
-    if (topicErr) return reply(topicErr);
-
-    const normalizedQ = rawQ.startsWith('#') ? rawQ : `#${rawQ.replace(/^\//, '')}`;
-    const pollCtrlJid = quiz.getPollControlJid?.() || state.settings.CONTROL_GROUP_JID;
-    const ownerJid = `${require('./config').OWNER_PHONE || 'owner'}@s.whatsapp.net`;
-    const fakeSock = {
-      sendMessage: async (_jid, payload) => {
-        if (payload?.text) await reply(waToTgHtml(payload.text));
-      },
-      groupFetchAllParticipating: () => waBridge?.getSock?.()?.groupFetchAllParticipating?.() || {},
-    };
-    const handled = await quiz.handleIncoming({
-      sock: fakeSock,
-      chatJid: pollCtrlJid,
-      senderJid: ownerJid,
-      text: normalizedQ,
-      globalEmergencyStop: state.settings.EMERGENCY_STOP === 'TRUE',
-    });
-    if (!handled) await reply(`Quiz command not recognized: <code>${esc(rawQ)}</code>\nSend <code>/quiz</code> to see available subcommands.`);
-    return;
-  }
 
   if (cmd === '/outreach') {
     return handleOutreachSubcommand(chatId, args, threadId);
@@ -954,23 +908,6 @@ async function handleCommand(chatId, rawText, threadId = null) {
     return handleOutreachSubcommand(chatId, [sub, ...args], threadId);
   }
 
-  if (cmd.startsWith('/q_')) {
-    const qAliasMap = {
-      status: '#status',
-      calendar: '#calendar',
-      preview: '#preview',
-      contrib: '#contrib',
-      pending: '#pending_ai',
-      save: '#save_quiz',
-      promote: '#promote',
-      swap: '#swap',
-      pdf: '#pdf',
-      sync: '#sync',
-      backup: '#backup',
-    };
-    const mapped = qAliasMap[cmd.slice(3)] || `#${cmd.slice(3)}`;
-    return handleCommand(chatId, `/quiz ${mapped} ${args.join(' ')}`.trim(), threadId);
-  }
 
   if (cmd === '/session') {
     const newName = args.join(' ').trim();
@@ -1153,7 +1090,6 @@ function startTelegram(bridge) {
       { command: 'help', description: 'Control plane menu' },
       { command: 'status', description: 'Live WhatsApp, DB & LID health' },
       { command: 'outreach', description: 'Outreach & Callers subcommands' },
-      { command: 'quiz', description: 'Poll Preparation subcommands (no # needed)' },
       { command: 'gita', description: 'Gita Attendance poll (add test for sandbox)' },
       { command: 'daily', description: 'Gita daily report' },
       { command: 'weekly', description: 'Gita weekly report' },
@@ -1171,23 +1107,6 @@ function stopTelegram() {
   polling = false;
 }
 
-async function sendQuizWeeklyPreviewConfirm(pkg) {
-  if (!isTelegramConfigured() || !pkg) return;
-  const target = getTopicTarget('poll');
-  const chatId = target ? target.chatId : TELEGRAM_ADMIN_IDS[0];
-  const threadId = target ? target.threadId : null;
-  if (!chatId) return;
-  await sendDocument(chatId, pkg.filename, pkg.buffer, pkg.summaryText.slice(0, 950), threadId);
-  await registerConfirm(
-    chatId,
-    `Sunday Leaderboard Ready (<b>${esc(pkg.ranked.length)}</b> participants, <b>${pkg.pollsCount}</b> polls).\nEdit any messy names in <code>Participant_Names</code> if needed, then tap <b>Confirm</b> to broadcast to <b>VSC + Climate Within</b>.`,
-    async () => {
-      const sent = await quiz.broadcastWeeklyReport({ wa: waBridge, pkg, isTest: false });
-      await sendTopicAlert('poll', `🏆 <b>Weekly Quiz Leaderboard Sent</b> to ${esc(sent.join(', ') || 'none')}`);
-    },
-    threadId
-  );
-}
 
 module.exports = {
   startTelegram,
@@ -1197,6 +1116,5 @@ module.exports = {
   proposeCallerReassignment,
   sendGitaSessionCheck,
   waToTgHtml,
-  sendQuizWeeklyPreviewConfirm,
   isTelegramConfigured,
 };

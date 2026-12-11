@@ -10,7 +10,6 @@ const gita = require('./categories/gitaAttendance');
 const dailyPosts = require('./categories/dailyPosts');
 const reminders = require('./reminders');
 const memberTracker = require('./memberTracker');
-const quiz = require('./quiz');
 const outreachMaster = require('./outreachMaster');
 const outreachWeb = require('./outreachWeb');
 const { generateTauntOption } = require('./ai');
@@ -240,49 +239,10 @@ function setupCrons() {
     }
   }, { timezone: TZ });
 
-  // Quiz / Poll Pipeline crons (respects both global pause & WA-POLL-BOT EVENT_PAUSED)
-  cron.schedule('30 21 * * *', async () => {
-    if (isPaused('quiz') || quiz.isEventPaused()) return;
-    await quiz.runNightBeforeReadinessCheck({
-      db,
-      sendPollAlert: (html) => telegram.sendTopicAlert('poll', html),
-    }).catch((e) => console.error('[QUIZ READINESS]', e.message));
-  }, { timezone: TZ });
-
-  cron.schedule('0 8 * * 1-6', async () => {
-    if (isPaused('quiz') || quiz.isEventPaused()) return;
-    const res = await quiz.dispatchMorningQuiz({ db, wa }).catch((e) => ({ ok: false, reason: e.message }));
-    if (res?.ok) {
-      await telegram.sendTopicAlert('poll', `✅ <b>Morning Quiz Dispatched</b> (Day ${res.dayX} | ${res.postId}) to ${res.sentGroups.join(', ')}`).catch(() => {});
-    } else if (res?.reason) {
-      await telegram.sendTopicAlert('poll', `⚠️ <b>Morning Quiz Skipped:</b> ${res.reason}`).catch(() => {});
-    }
-  }, { timezone: TZ });
-
-  cron.schedule('0 20 * * 1-6', async () => {
-    if (isPaused('quiz') || quiz.isEventPaused()) return;
-    const res = await quiz.dispatchEveningQuiz({ db, wa }).catch((e) => ({ ok: false, reason: e.message }));
-    if (res?.ok) {
-      await telegram.sendTopicAlert('poll', `✅ <b>Evening Quiz Answer Dispatched</b> (Day ${res.dayX} | ${res.postId})`).catch(() => {});
-    } else if (res?.reason) {
-      await telegram.sendTopicAlert('poll', `⚠️ <b>Evening Quiz Skipped:</b> ${res.reason}`).catch(() => {});
-    }
-  }, { timezone: TZ });
-
-  cron.schedule('0 19 * * 0', async () => {
-    if (isPaused('quiz') || quiz.isEventPaused()) return;
-    const pkg = await quiz.generateWeeklyReportPackage().catch(() => null);
-    if (pkg) {
-      await telegram.sendQuizWeeklyPreviewConfirm(pkg).catch((e) => console.error('[QUIZ SUNDAY PREVIEW]', e.message));
-    }
-  }, { timezone: TZ });
 
   cron.schedule('0 3 * * *', async () => {
     await gita.pruneOldLogs();
     await db.pruneOldSentMessages();
-    await db.pruneOldQuizPosters();
-    await db.pruneOldQuizPolls();
-    await db.pruneOldQuizMsgMap();
   }, { timezone: TZ });
 
   cron.schedule('0 0 * * 0', async () => {
@@ -366,7 +326,6 @@ async function main() {
 
   try {
     await loadMasterState();
-    await quiz.initQuizModule?.().catch(console.error);
   } catch (err) {
     console.error('[BOOT] Master state error:', err.stack || err.message);
   }
