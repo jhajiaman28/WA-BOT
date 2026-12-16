@@ -5,7 +5,6 @@ const { state, loadMasterState, saveSetting, setPendingPrompt, deletePendingProm
 const gita = require('./categories/gitaAttendance');
 const dailyPosts = require('./categories/dailyPosts');
 const reminders = require('./reminders');
-const outreachMaster = require('./outreachMaster');
 const memberTracker = require('./memberTracker');
 const { generateTauntOption } = require('./ai');
 const { handleQuoteReply } = require('./commands');
@@ -246,59 +245,6 @@ function registerConfirm(chatId, summaryHtml, fn, threadId = null) {
   }, threadId);
 }
 
-async function proposeCallerReassignment(proposal) {
-  if (!isTelegramConfigured() || !proposal) return;
-  const availList = proposal.available.length
-    ? proposal.available.map((c) => `• ${esc(c.name)} (cap ${c.cap})`).join('\n')
-    : '• None available today';
-  const leaveList = proposal.onLeave.length
-    ? `\n\n<b>On Temporary Leave:</b>\n${proposal.onLeave.map((c) => `• ${esc(c.name)} — ${c.leaveDaysLeft}d left (until ${esc(c.leaveUntil)})`).join('\n')}`
-    : '';
-  const summaryHtml = `<b>Mid-Day Caller Unavailable:</b> ${esc(proposal.callerName)}\nPending calls today: <b>${proposal.pendingCount}</b>\n\n<b>Available Today:</b>\n${availList}${leaveList}\n\nAuto-split pending calls across available callers?`;
-  const target = getTopicTarget('outreach');
-  const chatId = target ? target.chatId : TELEGRAM_ADMIN_IDS[0];
-  const threadId = target ? target.threadId : null;
-  if (!chatId) return;
-
-  return registerConfirm(chatId, summaryHtml, async () => {
-    await outreachMaster.executeReassignment({
-      callerName: proposal.callerName,
-      sendGroupMentionText: waBridge.sendGroupMentionText || waBridge.sendGroupText,
-      sendNotice: (m) => sendTopicAlert('outreach', esc(m)),
-    });
-  }, threadId);
-}
-
-const OUTREACH_HELP = `📞 <b>Outreach &amp; Callers Menu</b>
-<i>Tap any command below (or run in your Outreach topic)</i>
-
-<b>📊 Overview &amp; Focus</b>
-/o_admin — Open Admin Review &amp; Overview Dashboard
-/o_events — Event counts &amp; active focus
-/o_focus — Set focus <i>(e.g. /o_focus priority Sanjay Van, ReadSpace)</i>
-/o_cap — Set daily calls/caller <i>(e.g. /o_cap 5)</i>
-
-<b>👥 Callers &amp; Daily Flow</b>
-/o_poll — Post poll <i>(or /o_poll status to view votes)</i>
-/o_assign — Assign calls <i>(blank = voters | Amit 10, Estuti 5)</i>
-/o_add — Assign specific contact(s) <i>(e.g. /o_add Rohan Suman Sharma 9628155942)</i>
-/o_swap — Replace/shift calls <i>(e.g. /o_swap Amit 2,3,4 | Amit all | Amit -&gt; Estuti)</i>
-/o_hold | /o_unhold — Lock/unlock contacts from assignment <i>(e.g. /o_hold GSVM | 98XXXXXXXX)</i>
-/o_prio — Set caller priority event <i>(e.g. /o_prio Himanshu Utsarg Sports)</i>
-/o_format — Auto-format Todays Calls now
-/o_off — Turn caller off <i>(e.g. /o_off Amit [days, default 1])</i>
-/o_on — Mark caller available again <i>(e.g. /o_on Amit)</i>
-
-<b>📑 Sync, Reports &amp; PDF Export</b>
-/o_sync — Sync Master Outreach Sheet
-/o_resync — Sync Form responses silently (no report)
-/o_rm — Remove calls <i>(e.g. /o_rm Amit 2,3 | /o_rm Amit, Diksha | /o_rm all)</i>
-/o_report — Sync Form &amp; view daily report
-/o_export — Download Interested PDF <i>(or /o_export recall [event])</i>
-/o_forward — Auto-forward 9:45 PM report <i>(e.g. /o_forward 98XXXXXXXX)</i>
-/o_clean — Archive exited rows`;
-
-
 const TG_HELP = `🤖 <b>WA-BOT v2 — Control Plane</b>
 
 <b>📌 Daily Polls &amp; Attendance</b>
@@ -310,8 +256,6 @@ const TG_HELP = `🤖 <b>WA-BOT v2 — Control Plane</b>
 /vidya — Vidya-Avidya poll
 /reminders — Inactive-member reminder check
 
-<b>📞 Outreach</b>
-/outreach — Open clickable Outreach menu
 
 <b>📡 Groups &amp; System</b>
 /status — Live WhatsApp, DB &amp; LID health
@@ -319,398 +263,13 @@ const TG_HELP = `🤖 <b>WA-BOT v2 — Control Plane</b>
 /tracked — View tracked groups | /untrack
 /schedules — View active crons &amp; schedules
 /sync — Reload Master Sheet | /sync_votes
-/bind_topic — Bind Telegram topic <i>(outreach|gita|system)</i>
+/bind_topic — Bind Telegram topic <i>(poll|gita|system)</i>
 
 <b>🛡️ Safety &amp; WhatsApp Auth</b>
 /pause | /resume — Pause or resume schedules
 /cancel — Abort active job &amp; clear prompts
 /kill | /wake — Emergency Stop / Resume
 /qr | /reconnect | /reset_auth`;
-
-async function handleOutreachSubcommand(chatId, args, threadId) {
-  const reply = (html, markup = null) => sendText(chatId, html, markup, threadId);
-  const sub = (args[0] || 'help').toLowerCase();
-  const rest = args.slice(1);
-
-  if (sub === 'help') return reply(OUTREACH_HELP);
-
-  const topicErr = checkWrongTopic(chatId, threadId, 'outreach');
-  if (topicErr) return reply(topicErr);
-
-  if (sub === 'events') {
-    const prog = await reply('Reading Master Outreach events...');
-    const info = await outreachMaster.getEventBreakdown();
-    const lines = [
-      '<b>Outreach Events &amp; Sources</b>',
-      `Focus: <b>${esc(info.focusMode.toUpperCase())}</b>${info.focusEvent ? ` — <code>${esc(info.focusEvent)}</code>` : ''}${info.targetDate ? ` (Target: ${esc(info.targetDate)})` : ''}`,
-      `Default Daily Cap: <b>${info.dailyCap}</b> | Pending Review: <b>${info.totalPendingReview}</b>\n`,
-      ...info.events.map(([ev, s], i) => `${i + 1}. <b>${esc(ev)}</b> — <b>${s.total}</b> total | 📞 <b>${s.called}</b> called | ⏳ <b>${s.remaining}</b> left (${s.notCalled} new, ${s.recall} recall)`),
-    ];
-    return prog?.result?.message_id ? editText(chatId, prog.result.message_id, lines.join('\n')) : reply(lines.join('\n'));
-  }
-
-  if (sub === 'focus') {
-    const mode = rest[0] || '';
-    const lastArg = rest[rest.length - 1] || '';
-    const hasDate = /^\d{2}\/\d{2}\/\d{2}$/.test(lastArg) && rest.length >= 3;
-    const targetDate = hasDate ? lastArg : '';
-    const keyword = (hasDate ? rest.slice(1, -1) : rest.slice(1)).join(' ');
-    const msg = await outreachMaster.setEventFocus({ mode, keyword, targetDate });
-    return reply(esc(msg));
-  }
-
-  if (sub === 'cap') {
-    const cap = Number(rest[0]);
-    if (!cap || cap < 1 || cap > 50) return reply('Usage: <code>/outreach cap &lt;1-50&gt;</code>');
-    await saveSetting('OUTREACH_DAILY_CAP', String(cap), 'Default daily calls per caller');
-    return reply(`Default daily call cap updated to <b>${cap}</b> (stays active until you change it).`);
-  }
-
-  if (sub === 'off') {
-    const lastNum = Number(rest[rest.length - 1]);
-    const hasDays = rest.length >= 2 && Number.isFinite(lastNum) && lastNum >= 1;
-    const days = hasDays ? lastNum : 1;
-    const name = (hasDays ? rest.slice(0, -1) : rest).join(' ').trim();
-    if (!name) return reply('Usage: <code>/o_off &lt;Caller Name&gt; [days]</code>');
-    const res = await outreachMaster.setCallerLeave({ name, days });
-    return reply(esc(res.message));
-  }
-
-  if (sub === 'on') {
-    const name = rest.join(' ').trim();
-    if (!name) return reply('Usage: <code>/outreach on &lt;Caller Name&gt;</code>');
-    const res = await outreachMaster.setCallerLeave({ name, days: 0 });
-    return reply(esc(res.message));
-  }
-
-  if (sub === 'forward') {
-    const val = (rest[0] || '').trim();
-    if (!val) return reply('Usage: <code>/outreach forward &lt;10-digit phone|off&gt;</code>');
-    if (val.toLowerCase() === 'off') {
-      await saveSetting('OUTREACH_REPORT_FORWARD_JID', '', 'Optional 1-person daily report forward JID');
-      return reply('Disabled daily Outreach report auto-forward.');
-    }
-    const digits = val.replace(/\D/g, '').slice(-10);
-    if (digits.length !== 10) return reply('Provide a valid 10-digit Indian phone number or <code>off</code>.');
-    await saveSetting('OUTREACH_REPORT_FORWARD_JID', `91${digits}@s.whatsapp.net`, 'Optional 1-person daily report forward JID');
-    return reply(`Daily 9:45 PM Outreach report will auto-forward to <code>+91${digits}</code>.`);
-  }
-
-  if (sub === 'export') {
-    const filter = (rest[0] || 'interested').toLowerCase();
-    const eventQuery = rest.slice(1).join(' ').trim();
-    const prog = await reply('Generating Outreach PDF...');
-    const res = await outreachMaster.generateOutreachExportPdf({ filter, eventQuery });
-    if (prog?.result?.message_id) {
-      await editText(chatId, prog.result.message_id, `Prepared <b>${esc(res.label)}</b> PDF (${res.count} contact(s)). Sending file...`);
-    }
-    return sendDocument(
-      chatId,
-      res.filename,
-      res.buffer,
-      `${res.label}${eventQuery ? ` (${eventQuery})` : ''}: ${res.count} contact(s)`,
-      threadId
-    );
-  }
-
-  if (sub === 'sync') {
-    const prog = await reply('Syncing Master Outreach Sheet...');
-    await outreachMaster.syncMasterOutreach({
-      forceDir: true,
-      sendNotice: (m) => (prog?.result?.message_id ? editText(chatId, prog.result.message_id, esc(m)) : reply(esc(m))),
-    });
-    return;
-  }
-
-  if (sub === 'report') {
-    const prog = await reply('Syncing Form Responses &amp; building Outreach report...');
-    await outreachMaster.syncFormResponsesAndReport({
-      sendNotice: (m) => (prog?.result?.message_id ? editText(chatId, prog.result.message_id, esc(m)) : reply(esc(m))),
-      sendReport: true,
-      sendForward: waBridge?.sendDM,
-    });
-    return;
-  }
-
-  if (sub === 'swap') {
-    const raw = rest.join(' ').trim();
-    if (!raw) {
-      return reply(
-        'Usage:\n' +
-        '• <code>/o_swap Amit 2</code> (replace S.No. 2)\n' +
-        '• <code>/o_swap Amit all</code> (replace all pending)\n' +
-        '• <code>/o_swap Amit -&gt; Estuti</code> (shift all pending)\n' +
-        '• <code>/o_swap Amit 2 -&gt; Estuti</code> (shift S.No. 2)'
-      );
-    }
-    const [leftRaw, rightRaw] = raw.split(/->|→/).map((s) => (s || '').trim());
-    // Support spaces around commas in number lists like "Amit 2, 3, 4"
-    const normalizedLeft = leftRaw
-      .replace(/\b(\d+)\s*(?:to|-|–|—)\s*(\d+)\b/gi, (_, a, b) => {
-        const s = Math.min(Number(a), Number(b));
-        const e = Math.max(Number(a), Number(b));
-        if (e - s > 200) return `${a},${b}`;
-        return Array.from({ length: e - s + 1 }, (_, idx) => s + idx).join(',');
-      })
-      .replace(/\s*,\s*/g, ',');
-    const leftTokens = normalizedLeft.split(/\s+/).filter(Boolean);
-    const lastTok = leftTokens[leftTokens.length - 1] || '';
-    const hasSel = leftTokens.length >= 2 && (/^\d+(?:,\d+)*$/.test(lastTok) || lastTok.toLowerCase() === 'all');
-    const selector = hasSel ? lastTok : 'all';
-    const callerQuery = (hasSel ? leftTokens.slice(0, -1) : leftTokens).join(' ').trim();
-    const targetCallerQuery = rightRaw || '';
-    await outreachMaster.swapCallerCalls({
-      callerQuery,
-      selector,
-      targetCallerQuery,
-      sendGroupMentionText: waBridge.sendGroupMentionText || waBridge.sendGroupText,
-      sendNotice: (m) => reply(esc(m)),
-    });
-    return;
-  }
-
-  if (sub === 'prio') {
-    const callerQuery = (rest[0] || '').trim();
-    const eventsText = rest.slice(1).join(' ').trim();
-    if (!callerQuery || !eventsText) {
-      return reply('Usage: <code>/o_prio &lt;Caller&gt; &lt;Event1, Event2 | clear&gt;</code>');
-    }
-    const res = await outreachMaster.setCallerPriorityEvents({ callerQuery, eventsText });
-    return reply(esc(res.message));
-  }
-
-  if (sub === 'hold' || sub === 'unhold') {
-    const query = rest.join(' ').trim();
-    if (!query) return reply(`Usage: <code>/o_${sub} &lt;Name | Phone | Event/College Keyword&gt;</code>`);
-    const res = await outreachMaster.setContactsHold({ query, hold: sub === 'hold' });
-    return reply(esc(res.message));
-  }
-
-  if (sub === 'resync' || sub === 'refresh') {
-    const prog = await reply('Syncing Form responses silently...');
-    await outreachMaster.syncFormResponsesAndReport({
-      sendNotice: (m) => (prog?.result?.message_id ? editText(chatId, prog.result.message_id, esc(m)) : reply(esc(m))),
-      sendReport: false,
-    });
-    return;
-  }
-
-  if (sub === 'rm' || sub === 'remove') {
-    const raw = rest.join(' ').trim();
-    if (!raw) {
-      return reply(
-        'Usage:\n' +
-        '• <code>/o_remove all</code> (clear all pending calls today)\n' +
-        '• <code>/o_remove Aman all</code> (remove all pending for Aman)\n' +
-        '• <code>/o_remove Aman 5 to 10</code> or <code>/o_remove Aman 5 - 10</code>\n' +
-        '• <code>/o_remove Amit 2,3,4</code> or <code>/o_remove Amit, Diksha</code>'
-      );
-    }
-    if (raw.toLowerCase() === 'all') {
-      return registerConfirm(
-        chatId,
-        'Confirm removing <b>ALL pending calls</b> from Today\'s Calls?',
-        async () => {
-          await outreachMaster.removeAssignedCalls({ removeAll: true, sendNotice: (m) => reply(esc(m)) });
-        },
-        threadId
-      );
-    }
-    const expanded = raw
-      .replace(/\b(\d+)\s*(?:to|-|–|—)\s*(\d+)\b/gi, (_, a, b) => {
-        const s = Math.min(Number(a), Number(b));
-        const e = Math.max(Number(a), Number(b));
-        if (e - s > 200) return `${a},${b}`;
-        return Array.from({ length: e - s + 1 }, (_, idx) => s + idx).join(',');
-      })
-      .replace(/\s*,\s*/g, ',');
-    const tokens = expanded.split(/\s+/).filter(Boolean);
-    const lastTok = tokens[tokens.length - 1] || '';
-    const hasSel = tokens.length >= 2 && (lastTok.toLowerCase() === 'all' || /^\d+(?:,\d+)*$/.test(lastTok));
-    const selector = hasSel ? lastTok.toLowerCase() : 'all';
-    const callersQuery = (hasSel ? tokens.slice(0, -1) : tokens).join(' ').trim();
-    await outreachMaster.removeAssignedCalls({
-      callersQuery,
-      selector,
-      removeAll: false,
-      sendNotice: (m) => reply(esc(m)),
-    });
-    return;
-  }
-
-  if (sub === 'add') {
-    const rawBody = rest.join(' ').trim();
-    if (!rawBody) {
-      return reply(
-        'Usage (single or multiple contacts):\n' +
-        '• <code>/o_add Rohan Suman Sharma +91 96281 55942</code>\n' +
-        '• <code>/o_add Rohan 9628155942</code> (existing contact)\n' +
-        '• <code>/o_add Rohan: Suman 9628155942, Piyush 98XXXXXXXX</code>\n' +
-        '• Or put each contact on a new line after <code>/o_add Rohan</code>'
-      );
-    }
-    // Supports:
-    // 1) Explicit caller: "/o_add Rohan Suman 9628155942", "/o_add Rohan: ...", "/o_add Rohan\n..."
-    // 2) Auto caller: "/o_add auto Suman 9628155942", "/o_add 9628155942"
-    let callerQuery = '';
-    let contactsText = '';
-    const nlIdx = rawBody.indexOf('\n');
-    const sepMatch = rawBody.match(/^([^:\|\n]+)\s*[:\|]\s*([\s\S]+)$/);
-    if (sepMatch) {
-      callerQuery = sepMatch[1].trim();
-      contactsText = sepMatch[2].trim();
-    } else if (/^(?:\+?91[\s\-]*)?\d[\d\s\-]{8,13}\d/.test(rawBody)) {
-      callerQuery = 'auto';
-      contactsText = rawBody;
-    } else if (nlIdx > 0 && !/\d{7,}/.test(rawBody.slice(0, nlIdx)) && rawBody.slice(0, nlIdx).trim().split(/\s+/).length === 1) {
-      callerQuery = rawBody.slice(0, nlIdx).trim();
-      contactsText = rawBody.slice(nlIdx + 1).trim();
-    } else {
-      const spIdx = rawBody.indexOf(' ');
-      if (spIdx > 0) {
-        callerQuery = rawBody.slice(0, spIdx).trim();
-        contactsText = rawBody.slice(spIdx + 1).trim();
-      } else {
-        callerQuery = 'auto';
-        contactsText = rawBody;
-      }
-    }
-    // Merge standalone phone line with previous name-only line (e.g. "Suman Sharma\n+91 96281 55942")
-    const rawParts = contactsText.split(/[,\n]+/).map((s) => s.trim()).filter(Boolean);
-    const entries = [];
-    for (const part of rawParts) {
-      const isPhoneOnly = /^(?:\+?91[\s\-]*)?\d[\d\s\-]{8,13}\d$/.test(part);
-      if (isPhoneOnly && entries.length && !/\d{8,}/.test(entries[entries.length - 1])) {
-        entries[entries.length - 1] = `${entries[entries.length - 1]} ${part}`;
-      } else {
-        entries.push(part);
-      }
-    }
-    if (!callerQuery || !entries.length) {
-      return reply('Specify a caller and at least one contact, e.g. <code>/o_add Rohan Suman Sharma 9628155942</code>');
-    }
-    await outreachMaster.assignSpecificContacts({
-      callerQuery,
-      entries,
-      sendNotice: (m) => reply(esc(m)),
-    });
-    return;
-  }
-
-  if (sub === 'admin') {
-    const { getAdminUrl } = require('./outreachWeb');
-    const adminUrl = getAdminUrl();
-    const baseUrl = adminUrl.split('/admin')[0];
-    return reply(`🛡️ <b>Outreach Admin Command Center:</b>\n<a href="${adminUrl}">Open Admin Dashboard ↗</a>\n\n📞 <b>Callers Page:</b>\n<a href="${baseUrl}/calls">${baseUrl}/calls</a>`);
-  }
-
-  if (sub === 'format') {
-    const cnt = await outreachMaster.formatDashboardNow();
-    return reply(`Formatted <b>Todays Calls</b> (${cnt} active row(s); empty rows cleared).`);
-  }
-
-  if (sub === 'assign') {
-    const arg = (rest[0] || '').toLowerCase();
-    // Manual caller allotment (e.g. "/o_assign Amit 10, Rohan 10, Estuti 5" or "/o_assign Amit, Estuti 5")
-    if (arg && !['today', 'tomorrow', 'tom'].includes(arg)) {
-      const rawInput = rest.join(' ').trim();
-      const segments = rawInput.split(/[,\n]+/).map((s) => s.trim()).filter(Boolean);
-      const parsedItems = segments.map((seg) => {
-        const m = seg.match(/^(.*?)\s*[:=\-]?\s*(\d+)$/);
-        if (m && m[1].trim()) return { callerQuery: m[1].trim(), count: Number(m[2]) };
-        return { callerQuery: seg, count: null };
-      }).filter((x) => x.callerQuery);
-      if (parsedItems.length > 1 && parsedItems[parsedItems.length - 1].count !== null && parsedItems.slice(0, -1).every((x) => x.count === null)) {
-        const shared = parsedItems[parsedItems.length - 1].count;
-        for (const item of parsedItems) item.count = shared;
-      }
-      const previewLines = parsedItems.map((x) => `• <b>${esc(x.callerQuery)}</b> — ${x.count || 'default cap'}`).join('\n');
-      return registerConfirm(
-        chatId,
-        `Confirm manually allotting calls:\n${previewLines}`,
-        async () => {
-          const allottedSummary = [];
-          for (const item of parsedItems) {
-            const res = await outreachMaster.assignCallsToSingleCaller({
-              callerQuery: item.callerQuery,
-              count: item.count,
-              sendGroupMentionText: waBridge.sendGroupMentionText || waBridge.sendGroupText,
-              sendNotice: (m) => reply(esc(m)),
-              reason: 'manual',
-              suppressGroupPost: true,
-            });
-            if (res && res.count > 0) allottedSummary.push(res);
-          }
-          const callersJid = outreachMaster.getCallersGroupJid ? outreachMaster.getCallersGroupJid() : null;
-          if (allottedSummary.length && callersJid && (waBridge.sendGroupMentionText || waBridge.sendGroupText)) {
-            const sendFn = waBridge.sendGroupMentionText || waBridge.sendGroupText;
-            const listLines = allottedSummary.map((x, i) => `${i + 1}. *${x.callerName}* — ${x.count} calls`).join('\n');
-            await sendFn(callersJid, `📋 *Calls Allotted:*\n${listLines}\n\nPlease check the pinned /calls link.`, []);
-          }
-        },
-        threadId
-      );
-    }
-    const isTomorrow = arg === 'tomorrow' || arg === 'tom';
-    const targetDateObj = isTomorrow ? new Date(require('./config').getISTNow().getTime() + 86400000) : null;
-    const label = isTomorrow ? 'Tomorrow' : 'Today';
-    return registerConfirm(
-      chatId,
-      `Confirm running <b>Outreach Call Assignment (${label})</b> and posting assignments to the Callers WhatsApp group?`,
-      async () => {
-        await outreachMaster.assignDailyCalls({
-          sendGroupMentionText: waBridge.sendGroupMentionText || waBridge.sendGroupText,
-          sendNotice: (m) => reply(esc(m)),
-          targetDateObj,
-        });
-      },
-      threadId
-    );
-  }
-
-  if (sub === 'status' || (sub === 'poll' && (rest[0] || '').toLowerCase() === 'status')) {
-    const st = await outreachMaster.getAvailabilityPollStatus();
-    const voted = st.votedLines.length ? st.votedLines.map(esc).join('\n') : '<i>No votes recorded yet</i>';
-    const pending = st.notVoted.length ? st.notVoted.map(esc).join(', ') : 'None';
-    return reply(
-      `<b>📊 Availability Poll Status</b> (Today: ${esc(st.todayLabel)})\n` +
-      `<i>Range: ${esc(st.rangeLabel)}</i>\n\n` +
-      `<b>Voted (${st.votedLines.length}):</b>\n${voted}\n\n` +
-      `<b>Not Voted (${st.notVoted.length}):</b> ${pending}`
-    );
-  }
-
-  if (sub === 'poll') {
-    return registerConfirm(
-      chatId,
-      'Confirm sending the <b>Weekly Caller Availability Poll</b> to the Callers WhatsApp group?',
-      async () => {
-        await outreachMaster.sendWeeklyAvailabilityPoll({
-          sendPoll: waBridge.sendPoll,
-          sendNotice: (m) => reply(esc(m)),
-        });
-      },
-      threadId
-    );
-  }
-
-  if (sub === 'clean') {
-    const target = rest.join(' ').trim() || 'all';
-    return registerConfirm(
-      chatId,
-      `Confirm cleaning exited members from Outreach for target: <b>${esc(target)}</b>?`,
-      async () => {
-        await outreachMaster.cleanExitedMembers({
-          target,
-          sendNotice: (m) => reply(esc(m)),
-        });
-      },
-      threadId
-    );
-  }
-
-  return reply(OUTREACH_HELP);
-}
 
 async function handleCommand(chatId, rawText, threadId = null) {
   const parts = rawText.trim().split(/\s+/);
@@ -724,8 +283,8 @@ async function handleCommand(chatId, rawText, threadId = null) {
 
   if (cmd === '/bind_topic') {
     const topic = (args[0] || '').toLowerCase();
-    if (!['outreach', 'poll', 'gita', 'system'].includes(topic)) {
-      return reply('Usage: <code>/bind_topic &lt;outreach|poll|gita|system&gt;</code> inside a Telegram Topics group thread.');
+    if (!['poll', 'gita', 'system'].includes(topic)) {
+      return reply('Usage: <code>/bind_topic &lt;poll|gita|system&gt;</code> inside a Telegram Topics group thread.');
     }
     if (!threadId) return reply('Send this command inside a specific Topic thread in your Telegram group.');
     await saveSetting('TG_TOPIC_GROUP_ID', String(chatId), 'Telegram Topics group ID');
@@ -899,14 +458,6 @@ async function handleCommand(chatId, rawText, threadId = null) {
   }
 
 
-  if (cmd === '/outreach') {
-    return handleOutreachSubcommand(chatId, args, threadId);
-  }
-
-  if (cmd.startsWith('/o_')) {
-    const sub = cmd.slice(3);
-    return handleOutreachSubcommand(chatId, [sub, ...args], threadId);
-  }
 
 
   if (cmd === '/session') {
@@ -1089,13 +640,12 @@ function startTelegram(bridge) {
     commands: [
       { command: 'help', description: 'Control plane menu' },
       { command: 'status', description: 'Live WhatsApp, DB & LID health' },
-      { command: 'outreach', description: 'Outreach & Callers subcommands' },
       { command: 'gita', description: 'Gita Attendance poll (add test for sandbox)' },
       { command: 'daily', description: 'Gita daily report' },
       { command: 'weekly', description: 'Gita weekly report' },
       { command: 'find', description: 'Search WhatsApp groups & JIDs' },
       { command: 'sync', description: 'Reload Master Sheet' },
-      { command: 'bind_topic', description: 'Bind Telegram topic (outreach|poll|gita|system)' },
+      { command: 'bind_topic', description: 'Bind Telegram topic (poll|gita|system)' },
       { command: 'kill', description: 'Emergency Stop' },
       { command: 'wake', description: 'Resume from Emergency Stop' },
     ],
@@ -1113,7 +663,6 @@ module.exports = {
   stopTelegram,
   sendAdminAlert,
   sendTopicAlert,
-  proposeCallerReassignment,
   sendGitaSessionCheck,
   waToTgHtml,
   isTelegramConfigured,

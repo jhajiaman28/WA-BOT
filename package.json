@@ -1,7 +1,7 @@
 {
   "name": "wa-poll-automation",
   "version": "2.0.0",
-  "description": "WhatsApp Poll, Attendance & Outreach Automation (v2 Core: Supabase Postgres + Telegram Control)",
+  "description": "WhatsApp Poll, Attendance & Member Tracking Automation (v2 Core: Supabase Postgres + Telegram Control)",
   "main": "src/index.js",
   "engines": {
     "node": ">=20.0.0"

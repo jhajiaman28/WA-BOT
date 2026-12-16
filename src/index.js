@@ -10,8 +10,7 @@ const gita = require('./categories/gitaAttendance');
 const dailyPosts = require('./categories/dailyPosts');
 const reminders = require('./reminders');
 const memberTracker = require('./memberTracker');
-const outreachMaster = require('./outreachMaster');
-const outreachWeb = require('./outreachWeb');
+const ADMIN_KEY = (process.env.OUTREACH_ADMIN_KEY || process.env.ADMIN_KEY || 'vsc2026cw').trim();
 const { generateTauntOption } = require('./ai');
 
 const app = express();
@@ -30,61 +29,8 @@ app.get('/health', (_req, res) => {
   });
 });
 
-app.get('/calls', async (req, res) => {
-  const callsKey = (process.env.OUTREACH_CALLS_KEY || '').trim();
-  if (callsKey && String(req.query.key || '').trim() !== callsKey) {
-    return res.status(403).send('<h3>403 Forbidden</h3><p>Valid key required to view Today\'s Calls.</p>');
-  }
-  try {
-    const html = await outreachWeb.renderCallsPage({
-      selectedCaller: String(req.query.caller || '').trim(),
-      forceRefresh: req.query.refresh === '1',
-      syncFn: outreachMaster.syncFormResponsesAndReport,
-      buildFormUrlFn: outreachMaster.buildPrefilledFormUrl,
-    });
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-store');
-    res.send(html);
-  } catch (err) {
-    res.status(500).send(`<h3>Could not load Today's Calls</h3><pre>${err.message}</pre>`);
-  }
-});
-
-app.get('/admin', async (req, res) => {
-  if (String(req.query.key || '').trim() !== outreachWeb.ADMIN_KEY) {
-    return res.status(403).send('<h3>403 Forbidden</h3><p>Valid admin key required. Run /o_admin in Telegram to get your direct link.</p>');
-  }
-  try {
-    const html = await outreachWeb.renderAdminPage({
-      forceRefresh: req.query.refresh === '1',
-      syncFn: outreachMaster.syncFormResponsesAndReport,
-    });
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-store');
-    res.send(html);
-  } catch (err) {
-    res.status(500).send(`<h3>Could not load Admin Center</h3><pre>${err.message}</pre>`);
-  }
-});
-
-app.post('/api/admin/review', async (req, res) => {
-  if (String(req.body?.key || '').trim() !== outreachWeb.ADMIN_KEY) {
-    return res.status(403).json({ ok: false, error: 'Unauthorized' });
-  }
-  try {
-    const result = await outreachWeb.handleAdminReviewAction({
-      rowNum: req.body?.rowNum,
-      phone: req.body?.phone,
-      action: req.body?.action,
-    });
-    res.json(result);
-  } catch (err) {
-    res.status(500).json({ ok: false, error: err.message });
-  }
-});
-
 app.get('/qr', (req, res) => {
-  if (String(req.query.key || '').trim() !== outreachWeb.ADMIN_KEY) {
+  if (String(req.query.key || '').trim() !== ADMIN_KEY) {
     return res.status(403).send('<h3>403 Forbidden</h3><p>Valid admin key required (?key=...).</p>');
   }
   const { isConnected, latestQRDataUrl } = wa.getStatus();
@@ -245,31 +191,6 @@ function setupCrons() {
     await db.pruneOldSentMessages();
   }, { timezone: TZ });
 
-  cron.schedule('0 0 * * 0', async () => {
-    if (isPaused('outreach')) return;
-    await outreachMaster.sendWeeklyAvailabilityPoll({
-      sendPoll: wa.sendPoll,
-      sendNotice: (t) => telegram.sendTopicAlert('outreach', t),
-    });
-  }, { timezone: TZ });
-
-  cron.schedule('0 7 * * *', async () => {
-    if (isPaused('outreach')) return;
-    await outreachMaster.assignDailyCalls({
-      sendGroupMentionText: wa.sendGroupMentionText,
-      sendNotice: (t) => telegram.sendTopicAlert('outreach', t),
-    });
-  }, { timezone: TZ });
-
-  cron.schedule('45 21 * * *', async () => {
-    if (isPaused('outreach')) return;
-    await outreachMaster.syncFormResponsesAndReport({
-      sendNotice: (t) => telegram.sendTopicAlert('outreach', t),
-      sendReport: true,
-      sendForward: wa.sendDM,
-    });
-  }, { timezone: TZ });
-
   cron.schedule('* * * * *', async () => {
     if (state.settings.EMERGENCY_STOP === 'TRUE' || !state.customSchedules.length) return;
     const now = getISTNow();
@@ -301,11 +222,6 @@ function setupCrons() {
     memberTracker.syncOfflineChanges(wa.getSock()).catch((e) => console.error('[MEMBER SYNC]', e.message));
   }, 1800000);
 
-  // Sync Outreach Google Form responses every 2 minutes so Todays Calls Status updates promptly
-  setInterval(() => {
-    if (state.settings.EMERGENCY_STOP === 'TRUE') return;
-    outreachMaster.syncFormResponsesAndReport({ sendNotice: null, sendReport: false, onPositiveAlert: (html) => telegram.sendTopicAlert('outreach', html) }).catch((e) => console.error('[FORM SYNC]', e.message));
-  }, 120000);
 
   setInterval(() => {
     if (state.settings.EMERGENCY_STOP === 'TRUE') return;

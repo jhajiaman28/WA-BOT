@@ -22,7 +22,6 @@ const { handleQuoteReply } = require('./commands');
 const { isAuthorized } = require('./state');
 const gita = require('./categories/gitaAttendance');
 const memberTracker = require('./memberTracker');
-const outreachMaster = require('./outreachMaster');
 const telegram = require('./telegram');
 
 let sock = null;
@@ -508,36 +507,6 @@ async function startWhatsApp({ manual = false } = {}) {
           const pu = inner.pollUpdateMessage;
           const pollId = pu.pollCreationMessageKey?.id;
 
-          const activeOutreachPoll = state.activePolls.get(pollId);
-          if (pollId && (pollId === state.settings.OUTREACH_AVAIL_POLL_ID || activeOutreachPoll?.category === 'outreach_avail')) {
-            let savedOpts = activeOutreachPoll?.options || ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-            if (!activeOutreachPoll?.options?.length) {
-              try {
-                const parsed = JSON.parse(state.settings.OUTREACH_AVAIL_OPTIONS || '[]');
-                if (Array.isArray(parsed) && parsed.length) savedOpts = parsed;
-              } catch {}
-            }
-            const secret = activeOutreachPoll?.secret || state.settings.OUTREACH_AVAIL_POLL_SECRET;
-            if (secret) {
-              try {
-                const { decrypted, voterJid } = tryDecryptVote(pu, msg, { secret, options: savedOpts });
-                const selectedHashes = (decrypted?.selectedOptions || []).map((b) => Buffer.from(b).toString('hex'));
-                const pickedDays = savedOpts.filter((opt) =>
-                  selectedHashes.includes(crypto.createHash('sha256').update(opt).digest('hex'))
-                );
-                await outreachMaster.handleAvailabilityVote({
-                  voterJid,
-                  pushName: msg.pushName || '',
-                  selectedOptions: pickedDays,
-                  sendGroupMentionText,
-                  sendNotice: (t) => telegram.sendTopicAlert('outreach', t),
-                });
-              } catch (e) {
-                console.warn('[Outreach Vote Decrypt Skip]', e.message);
-              }
-            }
-            continue;
-          }
 
           const poll = state.activePolls.get(pollId);
           if (poll && poll.secret) {
@@ -582,27 +551,6 @@ async function startWhatsApp({ manual = false } = {}) {
           || msg.message.extendedTextMessage?.contextInfo?.stanzaId
           || null;
 
-        // Structured logging for all 3 control groups
-        const callersJid = outreachMaster.getCallersGroupJid?.();
-        const isExplicitUnavail = /^#(unavailable|cantcall)\b/i.test(text.trim());
-        const isNaturalUnavail = !isExplicitUnavail && text.length <= 140 && (
-          /\b(unavailable|not available|can'?t call|cannot call|won'?t be able to call)\b/i.test(text)
-          || /(?:nahi|nhi|naa)\s+(?:kar|ho)\s*(?:paunga|paungi|payega|payegi|paayega|paayegi|sakta|sakti)/i.test(text)
-          || /(?:call|calling)\s+(?:nahi|nhi)\s+(?:kar|ho)/i.test(text)
-          || /(?:aaj|today).*(?:busy|free nahi|available nahi|out of station|travel|exam|tabiyat|sick)/i.test(text)
-        );
-        if (callersJid && chatJid === callersJid && (isExplicitUnavail || isNaturalUnavail)) {
-          if (state.settings.EMERGENCY_STOP !== 'TRUE') {
-            const proposal = await outreachMaster.buildUnavailableProposal({ senderJid });
-            if (proposal && proposal.pendingCount > 0) {
-              await telegram.proposeCallerReassignment(proposal);
-              await sendGroupText(chatJid, `Noted, *${proposal.callerName}*. Sent a reassignment request to admin.`);
-            } else if (proposal && isExplicitUnavail) {
-              await sendGroupText(chatJid, `Noted, *${proposal.callerName}* — you have no pending calls left today.`);
-            }
-          }
-          if (isExplicitUnavail) continue;
-        }
 
 
         if (quotedId && chatJid === state.settings.CONTROL_GROUP_JID && isAuthorized(senderJid, 'CONTROL')) {
@@ -628,32 +576,6 @@ async function startWhatsApp({ manual = false } = {}) {
       try {
         if (update.pollUpdates) {
           if (state.settings.EMERGENCY_STOP === 'TRUE') continue;
-          if (key.id === state.settings.OUTREACH_AVAIL_POLL_ID) {
-            const pollMsg = await db.getSentMessage(key);
-            let days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-            try {
-              const savedOpts = JSON.parse(state.settings.OUTREACH_AVAIL_OPTIONS || '[]');
-              if (Array.isArray(savedOpts) && savedOpts.length) days = savedOpts;
-            } catch {}
-            const agg = getAggregateVotesInPollMessage({
-              message: pollMsg || { pollCreationMessageV3: { options: days.map((o) => ({ optionName: o })) } },
-              pollUpdates: update.pollUpdates,
-            });
-            for (const u of update.pollUpdates) {
-              const rawVoter = u.pollUpdateMessageKey?.fromMe
-                ? sock.user?.id
-                : (u.pollUpdateMessageKey?.participant || u.pollUpdateMessageKey?.remoteJid);
-              const voterJid = jidNormalizedUser(rawVoter);
-              const voterPhone = normalizePhone(voterJid);
-              const pickedDays = agg.filter((a) =>
-                a.voters.some((v) => v === voterJid || (voterPhone && normalizePhone(v) === voterPhone))
-              ).map((a) => a.name);
-              {
-                await outreachMaster.handleAvailabilityVote({ voterJid, pushName: '', selectedOptions: pickedDays, sendGroupMentionText, sendNotice: (t) => telegram.sendTopicAlert('outreach', t) });
-              }
-            }
-            continue;
-          }
 
           const poll = state.activePolls.get(key.id);
           if (!poll) continue;
@@ -714,11 +636,6 @@ async function startWhatsApp({ manual = false } = {}) {
       if (id) groupCache.del(id);
       if (state.settings.EMERGENCY_STOP !== 'TRUE') {
         await memberTracker.handleParticipantEvent({ groupJid: id, participants, action, sendControlMsg, sock });
-        await outreachMaster.checkKeywordGroupDiscovery({
-          sock,
-          groupJid: id,
-          sendNotice: (t) => telegram.sendTopicAlert('outreach', t),
-        });
       }
       const binding = state.bindings.find((b) => b.groupJid === id && b.trackJoins);
       if (!binding) return;
