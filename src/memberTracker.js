@@ -7,9 +7,7 @@ const DEFAULT_UNIFIED_TRACKER_ID = '1TNLvLOOMmxMr8UiE06SJ55s8ZG-4Wayy07-fzrUR6sg
 const CUR_HEADERS = ['Group_Name', 'Name', 'Phone_or_ID', 'Entry_Type', 'Joined_Date', 'Joined_Time'];
 const EXIT_HEADERS = ['Group_Name', 'Name', 'Phone_or_ID', 'Exit_Date', 'Exit_Time', 'Action'];
 
-const EXTERNAL_DIRECTORY_SHEETS = [
-  { sheetId: '1UswDXWaXQkAROITS-bdoB05WBWdjPsAEp6_NmSoYGks', range: 'Outreach Tracker!B2:C' },
-];
+const EXTERNAL_DIRECTORY_SHEETS = [];
 
 function getUnifiedTrackerId() {
   return (state.settings.UNIFIED_TRACKER_SHEET_ID || '').trim() || DEFAULT_UNIFIED_TRACKER_ID;

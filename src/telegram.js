@@ -572,7 +572,7 @@ async function handleCallback(cb) {
   pendingActions.delete(actionId);
 
   await tgApi('answerCallbackQuery', { callback_query_id: cb.id });
-  if (!entry) {
+  if (!entry || (Date.now() - entry.createdAt > 15 * 60 * 1000)) {
     return tgApi('editMessageText', { chat_id: chatId, message_id: msgId, text: 'Action expired or already handled.' });
   }
   if (action === 'cancel') {

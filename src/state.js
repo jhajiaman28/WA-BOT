@@ -117,7 +117,6 @@ async function loadMasterState() {
     createdAt: (r[4] || '').trim(),
     status: (r[5] || 'ACTIVE').trim().toUpperCase(),
     notifyControl: String(r[6] || '').toUpperCase() === 'TRUE',
-    includeInOutreach: String(r[7] || 'TRUE').toUpperCase() !== 'FALSE',
     activeEvent: (r[8] || '').trim(),
   }));
 

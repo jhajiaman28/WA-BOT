@@ -5,9 +5,6 @@ const {
   last10,
   escHtml,
   isSameCalendarDate,
-  shortEventLabel,
-  buildPrefilledFormUrl,
-  FORM_ENTRIES,
   unwrapBaileysMessage,
   extractBaileysText,
 } = require('../src/utils');
@@ -28,26 +25,6 @@ test('isSameCalendarDate does not swap DD/MM/YY day and month', () => {
   assert.equal(isSameCalendarDate('2026-12-06T10:30:00Z', '06/12/26'), true);
   assert.equal(isSameCalendarDate('2026-06-12T10:30:00Z', '06/12/26'), false);
 });
-
-test('shortEventLabel normalizes known event names', () => {
-  assert.equal(shortEventLabel('Atal Ghat Priority, Sanjay Van'), 'Atal Ghat Priority');
-  assert.equal(shortEventLabel('ReadSpace 01 Nov'), 'ReadSpace');
-  assert.equal(shortEventLabel(''), 'General');
-});
-
-test('buildPrefilledFormUrl uses real Form ID and entry fields', () => {
-  const url = buildPrefilledFormUrl({
-    caller: 'Rohan',
-    name: 'Test User',
-    phone: '9876543210',
-    event: 'Atal Ghat Priority',
-  });
-  assert.ok(url.includes('1FAIpQLSfux-1dgHHAH2NAPxj_lfC6AH1yJsTar6VOQMZAu028I4Y9Zw'));
-  assert.ok(url.includes(FORM_ENTRIES.caller));
-  assert.ok(url.includes(FORM_ENTRIES.phone));
-  assert.ok(!url.includes('entry.1111111111'));
-});
-
 
 test('unwrapBaileysMessage unwraps nested deviceSent -> ephemeral -> viewOnceV2 image caption', () => {
   const raw = {
@@ -80,4 +57,3 @@ test('unwrapBaileysMessage unwraps documentWithCaptionMessage', () => {
   const inner = unwrapBaileysMessage(raw);
   assert.equal(extractBaileysText(inner), 'Doc post text');
 });
-

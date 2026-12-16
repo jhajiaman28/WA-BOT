@@ -10,7 +10,7 @@ const gita = require('./categories/gitaAttendance');
 const dailyPosts = require('./categories/dailyPosts');
 const reminders = require('./reminders');
 const memberTracker = require('./memberTracker');
-const ADMIN_KEY = (process.env.OUTREACH_ADMIN_KEY || process.env.ADMIN_KEY || 'vsc2026cw').trim();
+const ADMIN_KEY = (process.env.ADMIN_KEY || '').trim();
 const { generateTauntOption } = require('./ai');
 
 const app = express();
@@ -30,6 +30,9 @@ app.get('/health', (_req, res) => {
 });
 
 app.get('/qr', (req, res) => {
+  if (!ADMIN_KEY) {
+    return res.status(503).send('<h3>503 Unavailable</h3><p>ADMIN_KEY environment variable is not configured.</p>');
+  }
   if (String(req.query.key || '').trim() !== ADMIN_KEY) {
     return res.status(403).send('<h3>403 Forbidden</h3><p>Valid admin key required (?key=...).</p>');
   }

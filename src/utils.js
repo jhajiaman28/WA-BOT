@@ -1,33 +1,5 @@
 const { formatISTDate } = require('./config');
 
-const DEFAULT_MASTER_OUTREACH_ID = '1PhV_QxyRAt1CkMr1CHRndl8DkAZMueId5vq221R6H9g';
-const DEFAULT_TEAM_DASHBOARD_ID = '1VDxAor3uOcIVAi37DVgqOMiGMUBlAS8d5qH_N90rYtU';
-const CALL_LOG_FORM_BASE = 'https://docs.google.com/forms/d/e/1FAIpQLSfux-1dgHHAH2NAPxj_lfC6AH1yJsTar6VOQMZAu028I4Y9Zw/viewform?usp=pp_url';
-const FORM_ENTRIES = {
-  caller: 'entry.509972065',
-  name: 'entry.1334767494',
-  phone: 'entry.1695730974',
-  event: 'entry.303972880',
-};
-
-function getSettingsSafe() {
-  try {
-    return require('./state').state?.settings || {};
-  } catch {
-    return {};
-  }
-}
-
-function getOutreachSheetId() {
-  const s = getSettingsSafe();
-  return s.MASTER_OUTREACH_SHEET_ID || s.OUTREACH_MASTER_SHEET_ID || DEFAULT_MASTER_OUTREACH_ID;
-}
-
-function getDashboardSheetId() {
-  const s = getSettingsSafe();
-  return s.TEAM_DASHBOARD_SHEET_ID || s.OUTREACH_DASHBOARD_SHEET_ID || DEFAULT_TEAM_DASHBOARD_ID;
-}
-
 function last10(phone = '') {
   const d = String(phone || '').replace(/\D/g, '');
   return d.length >= 10 ? d.slice(-10) : d;
@@ -68,37 +40,6 @@ function isSameCalendarDate(rawVal = '', targetDDMMYY = formatISTDate()) {
   return (a === td && b === tm) || (a === tm && b === td);
 }
 
-function shortEventLabel(raw = '') {
-  const s = String(raw || '').trim();
-  if (!s) return 'General';
-  const low = s.toLowerCase();
-  if (low.includes('post event priority')) return 'Post Event Priority';
-  if (low.includes('atal ghat')) return 'Atal Ghat Priority';
-  if (low.includes('sanjay van')) return 'Sanjay Van';
-  if (low.includes('readspace')) return 'ReadSpace';
-  if (low.includes('csjm')) return 'CSJM Meet';
-  if (low.includes('utsarg')) return 'Utsarg Sports';
-  if (low.includes('medicos')) return 'Medicos';
-  if (low.includes('sunday ragging')) return 'Sunday Ragging';
-  if (low.includes('gita')) return 'Gita';
-  if (low.includes('climate countdown')) return 'Climate Countdown';
-  if (low.includes('climate within')) return 'Climate Within';
-  if (low.includes('vsc')) return 'VSC';
-  return s.split(',')[0].trim().slice(0, 24);
-}
-
-function buildPrefilledFormUrl({ caller = '', name = '', phone = '', event = '' }) {
-  const params = new URLSearchParams();
-  if (caller) params.set(FORM_ENTRIES.caller, caller);
-  if (name) params.set(FORM_ENTRIES.name, name);
-  if (phone) params.set(FORM_ENTRIES.phone, phone);
-  if (event) params.set(FORM_ENTRIES.event, event);
-  const base = getSettingsSafe().OUTREACH_FORM_PREFILL_URL || CALL_LOG_FORM_BASE;
-  const sep = base.includes('?') ? '&' : '?';
-  return `${base}${sep}${params.toString()}`;
-}
-
-
 function unwrapBaileysMessage(rawMsg) {
   let cur = rawMsg;
   for (let i = 0; i < 6 && cur && typeof cur === 'object'; i++) {
@@ -129,17 +70,9 @@ function extractBaileysText(inner) {
 }
 
 module.exports = {
-  DEFAULT_MASTER_OUTREACH_ID,
-  DEFAULT_TEAM_DASHBOARD_ID,
-  CALL_LOG_FORM_BASE,
-  FORM_ENTRIES,
-  getOutreachSheetId,
-  getDashboardSheetId,
   last10,
   escHtml,
   isSameCalendarDate,
-  shortEventLabel,
-  buildPrefilledFormUrl,
   unwrapBaileysMessage,
   extractBaileysText,
 };
